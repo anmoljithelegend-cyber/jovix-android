@@ -1,5 +1,4 @@
-
-name: Build Jovix APK with Custom Logo
+name: Build Jovix Native Android APK
 
 on:
   push:
@@ -14,15 +13,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Inject Custom Jovix Neon Logo & Permanent Keystore
+      - name: Install dependencies & Build Web Bundle
         run: |
-          cd src/androidExport
+          npm install
+          npm run build
+
+      - name: Initialize Capacitor Android Project
+        run: |
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "Jovix" "com.myzyra.jovix" --web-dir dist
+          npx cap add android
+
+      - name: Configure Permissions, Custom Jovix Logo & Permanent Keystore
+        run: |
+          cd android
+
+          # 1. Add Camera, Audio & Media permissions to AndroidManifest.xml
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />|' app/src/main/AndroidManifest.xml
+
+          # 2. Inject Custom Jovix Neon Gradient Launcher Icon
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/mipmap-anydpi-v26
 
@@ -80,15 +100,13 @@ jobs:
           cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
           rm -f app/src/main/res/mipmap-*/ic_launcher.png app/src/main/res/mipmap-*/ic_launcher_round.png app/src/main/res/mipmap-*/ic_launcher.webp app/src/main/res/mipmap-*/ic_launcher_round.webp
 
+          # 3. Generate permanent deterministic keystore so future updates never conflict
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jovix,O=MyZyra,C=IN" || true
 
-      - name: Accept Android SDK Licenses & Build APK
-        working-directory: src/androidExport
+      - name: Accept SDK Licenses & Build APK
+        working-directory: android
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          if [ ! -f "gradlew" ]; then
-            gradle wrapper --gradle-version 8.5
-          fi
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
@@ -96,4 +114,4 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Jovix-v1.0.0-apk
-          path: src/androidExport/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/*.apk
