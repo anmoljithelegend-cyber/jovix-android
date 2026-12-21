@@ -1,3 +1,4 @@
+
 name: Build Jovix Native Android APK
 
 on:
@@ -26,12 +27,12 @@ jobs:
 
       - name: Install dependencies & Build Web Bundle
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Initialize Capacitor Android Project
         run: |
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6 --legacy-peer-deps
           npx cap init "Jovix" "com.myzyra.jovix" --web-dir dist
           npx cap add android
 
@@ -39,10 +40,8 @@ jobs:
         run: |
           cd android
 
-          # 1. Add Camera, Audio & Media permissions to AndroidManifest.xml
           sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />|' app/src/main/AndroidManifest.xml
 
-          # 2. Inject Custom Jovix Neon Gradient Launcher Icon
           mkdir -p app/src/main/res/drawable
           mkdir -p app/src/main/res/mipmap-anydpi-v26
 
@@ -100,7 +99,6 @@ jobs:
           cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
           rm -f app/src/main/res/mipmap-*/ic_launcher.png app/src/main/res/mipmap-*/ic_launcher_round.png app/src/main/res/mipmap-*/ic_launcher.webp app/src/main/res/mipmap-*/ic_launcher_round.webp
 
-          # 3. Generate permanent deterministic keystore so future updates never conflict
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jovix,O=MyZyra,C=IN" || true
 
       - name: Accept SDK Licenses & Build APK
