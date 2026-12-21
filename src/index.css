@@ -1,0 +1,198 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --jovix-bg: #050507;
+    --jovix-surface: #0F0F13;
+    --jovix-elevated: #18181F;
+    --jovix-border: #24242E;
+    --jovix-text: #F5F5F7;
+    --jovix-muted: #9494A3;
+    --jovix-orange: #FF6B2B;
+    --jovix-pink: #EC4899;
+    --jovix-purple: #8B5CF6;
+  }
+
+  html,
+  body {
+    background-color: var(--jovix-bg);
+    color: var(--jovix-text);
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow-x: hidden;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+/* Signature Jovix neon orange-pink-purple gradient */
+.jovix-gradient {
+  background-image: linear-gradient(135deg, #FF6B2B 0%, #EC4899 50%, #8B5CF6 100%);
+}
+
+.jovix-gradient-text {
+  background-image: linear-gradient(135deg, #FF6B2B 0%, #EC4899 50%, #8B5CF6 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.jovix-ring {
+  background: linear-gradient(135deg, #FF6B2B 0%, #EC4899 52%, #8B5CF6 100%);
+  padding: 2.5px;
+  border-radius: 9999px;
+}
+
+/* Scrollbar styling */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtle dark scrollbars for desktop panels */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #282834;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3A3A4A;
+}
+
+/* Heart burst animation on double tap */
+@keyframes heartPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.4);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.18);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.3);
+  }
+}
+
+.animate-heart-pop {
+  animation: heartPop 780ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: spinSlow 6s linear infinite;
+}
+
+@keyframes slideUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-up {
+  animation: slideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Safe area spacing on mobile */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* Live media filter presets matching Android ColorMatrix presets */
+.filter-normal {
+  filter: none;
+}
+.filter-warm {
+  filter: saturate(1.22) sepia(0.18) brightness(1.04) contrast(1.04);
+}
+.filter-cool {
+  filter: saturate(0.92) hue-rotate(14deg) brightness(1.03) contrast(1.05);
+}
+.filter-bw {
+  filter: grayscale(1) contrast(1.15);
+}
+.filter-vintage {
+  filter: sepia(0.42) contrast(0.94) brightness(0.96) saturate(0.85);
+}
+.filter-neon {
+  filter: saturate(1.65) contrast(1.18) brightness(1.06) hue-rotate(-8deg);
+}
+.filter-toxic-glitch {
+  filter: saturate(2.1) contrast(1.38) brightness(1.08) hue-rotate(72deg);
+}
+
+/* Story Editor live visual effect classes */
+.effect-super-hd {
+  filter: contrast(1.18) saturate(1.18) brightness(1.06);
+}
+.effect-hyperscape-aura {
+  filter: saturate(1.45) brightness(1.12) contrast(1.05);
+}
+.effect-flame-edge {
+  filter: contrast(1.28) saturate(1.55) sepia(0.22) hue-rotate(-14deg);
+}
+.effect-sketch {
+  filter: grayscale(1) contrast(2.4) brightness(1.25);
+}
+
+/* Story Editor font styles */
+.font-story-signature {
+  font-family: 'Caveat', cursive;
+}
+.font-story-editor {
+  font-family: 'Playfair Display', Georgia, serif;
+}
+.font-story-poster {
+  font-family: 'Oswald', Impact, sans-serif;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+.font-story-bubble {
+  font-family: 'Fredoka', sans-serif;
+}
+.font-story-deco {
+  font-family: 'Syne', sans-serif;
+  letter-spacing: 0.04em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-heart-pop,
+  .animate-spin-slow,
+  .animate-slide-up {
+    animation: none !important;
+  }
+}

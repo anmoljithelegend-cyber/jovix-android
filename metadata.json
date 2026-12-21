@@ -1,0 +1,6 @@
+{
+  "name": "Jovix",
+  "description": "Modern dark-mode social media app powered by Supabase with feeds, stories, reels, creative studio, real-time messaging, notes, and full native Android Kotlin Jetpack Compose source export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
