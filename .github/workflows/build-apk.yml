@@ -1,3 +1,4 @@
+
 name: Build Jovix APK with Custom Logo
 
 on:
@@ -18,9 +19,6 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Inject Custom Jovix Neon Logo & Permanent Keystore
         run: |
@@ -62,11 +60,9 @@ jobs:
               android:height="108dp"
               android:viewportWidth="108"
               android:viewportHeight="108">
-              <!-- Stylized White J -->
               <path
                   android:fillColor="#FFFFFF"
                   android:pathData="M56,31 L65,31 L65,61 C65,71 58,77 48,77 C40,77 35,72 35,64 L44,64 C44,67 45.5,69 48.5,69 C52.5,69 56,66.5 56,61 Z"/>
-              <!-- Neon Play Triangle Accent -->
               <path
                   android:fillColor="#FF2E93"
                   android:pathData="M43,40 L53,46 L43,52 Z"/>
@@ -82,16 +78,14 @@ jobs:
           EOF
 
           cp app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
-
-          # Remove any conflicting old raster launcher files if present
           rm -f app/src/main/res/mipmap-*/ic_launcher.png app/src/main/res/mipmap-*/ic_launcher_round.png app/src/main/res/mipmap-*/ic_launcher.webp app/src/main/res/mipmap-*/ic_launcher_round.webp
 
-          # Generate deterministic permanent keystore so future updates never conflict
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jovix,O=MyZyra,C=IN" || true
 
-      - name: Prepare Gradle & Build APK
+      - name: Accept Android SDK Licenses & Build APK
         working-directory: src/androidExport
         run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           if [ ! -f "gradlew" ]; then
             gradle wrapper --gradle-version 8.5
           fi
