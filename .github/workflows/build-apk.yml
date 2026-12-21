@@ -45,7 +45,8 @@ jobs:
 
       - name: Download & Apply Real Jovix Logo to All Android Icon Densities
         run: |
-          curl -fL "https://githubusercontent.com" -o jovix-logo.png
+          curl -fL "https://raw.githubusercontent.com/anmoljithelegend-cyber/myzyra-app-store/main/file_00000000823c820b80e8d08d7b2a759e.png" -o jovix-logo.png
+
           cd android/app/src/main/res
           rm -rf mipmap-* drawable/ic_launcher_background.xml drawable-v24/ic_launcher_foreground.xml
           for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
