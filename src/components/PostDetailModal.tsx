@@ -8,7 +8,13 @@ interface PostDetailModalProps {
   post: Post;
   onClose: () => void;
   onOpenComments: (postId: string, ownerId: string) => void;
-  onOpenShare: (title: string, text: string, url?: string, reshareItem?: StoryReshareCard | null) => void;
+  onOpenShare: (
+    title: string,
+    text: string,
+    url?: string,
+    reshareItem?: StoryReshareCard | null,
+    mediaType?: 'image' | 'video'
+  ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
 }
 
@@ -130,7 +136,8 @@ export function PostDetailModal({
                   `${post.profile?.username || 'Post'} on Jovix`,
                   post.caption || 'Check this out on Jovix',
                   post.media_url,
-                  reshare
+                  reshare,
+                  post.media_type
                 );
               }}
               className="flex-1 h-10 rounded-xl jovix-gradient text-xs font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"

@@ -21,11 +21,26 @@ import {
   deleteOwnStory,
 } from './lib/supabase';
 import { formatError } from './lib/helpers';
+import {
+  playNotificationChime,
+  requestNotificationPermissions,
+  showSystemNotification,
+} from './lib/notifications';
+import {
+  createCallId,
+  ringtonePlayer,
+  sendUserCallSignal,
+  type ActiveCallSession,
+  type CallSignalEvent,
+  type CallType,
+} from './lib/webrtcCall';
 import type {
   AppTab,
   BlockedUserRow,
   FollowRow,
   LikeRow,
+  MessageRow,
+  NotificationRow,
   Post,
   Profile,
   Reel,
@@ -34,7 +49,14 @@ import type {
   StoryGroup,
   StoryReshareCard,
 } from './types/database';
-import { Avatar, JovixIconMark, JovixWordmark, Toast } from './components/JovixPrimitives';
+import {
+  Avatar,
+  InAppNotificationBanner,
+  JovixIconMark,
+  JovixWordmark,
+  Toast,
+  type InAppBannerAlert,
+} from './components/JovixPrimitives';
 import { AuthView } from './components/AuthView';
 import { HomeFeedView } from './components/HomeFeedView';
 import { ReelsView } from './components/ReelsView';
@@ -49,6 +71,7 @@ import { CommentsSheet } from './components/CommentsSheet';
 import { ShareSheet } from './components/ShareSheet';
 import { PostDetailModal } from './components/PostDetailModal';
 import { AndroidProjectHub } from './components/AndroidProjectHub';
+import { CallOverlay } from './components/CallOverlay';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -88,8 +111,21 @@ export default function App() {
     text: string;
     url?: string;
     reshareItem?: StoryReshareCard | null;
+    mediaType?: 'image' | 'video';
   } | null>(null);
   const [detailPost, setDetailPost] = useState<Post | null>(null);
+
+  // Real-time Calling & Alert Banner state
+  const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
+  const activeCallRef = useRef<ActiveCallSession | null>(null);
+  const [bannerAlert, setBannerAlert] = useState<InAppBannerAlert | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+  const activeDmPeerIdRef = useRef<string | null>(null);
+  const tabRef = useRef<AppTab>('home');
+  const profilesRef = useRef<Profile[]>([]);
+  const blockedUnionRef = useRef<Set<string>>(new Set());
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const seenMsgIdsRef = useRef<Set<string>>(new Set());
 
   // Toast
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
@@ -100,6 +136,28 @@ export default function App() {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
   }, []);
+
+  const showBanner = useCallback((alert: InAppBannerAlert) => {
+    setBannerAlert(alert);
+    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
+    bannerTimerRef.current = window.setTimeout(() => setBannerAlert(null), 4600);
+  }, []);
+
+  const handleActivePeerChange = useCallback((peerId: string | null) => {
+    activeDmPeerIdRef.current = peerId;
+  }, []);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+  }, [activeCall]);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  useEffect(() => {
+    profilesRef.current = profiles;
+  }, [profiles]);
 
   // Auth lifecycle
   useEffect(() => {
@@ -140,6 +198,10 @@ export default function App() {
     blockedMeIds.forEach((id) => combined.add(id));
     return combined;
   }, [blockedByMeIds, blockedMeIds]);
+
+  useEffect(() => {
+    blockedUnionRef.current = hiddenUserIds;
+  }, [hiddenUserIds]);
 
   const storyGroups: StoryGroup[] = useMemo(() => {
     const byUser = new Map<string, Story[]>();
@@ -315,27 +377,210 @@ export default function App() {
     }
   }, [currentUserId, session?.user, showToast]);
 
+  // Automatically request notification permission on app launch
   useEffect(() => {
-    if (currentUserId) {
-      fetchAllData();
-      const channel = supabase
-        .channel(`notif-${currentUserId}`)
-        .on(
-          'postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${currentUserId}` },
-          () => setUnreadNotifications((c) => c + 1)
-        )
-        .on(
-          'postgres_changes',
-          { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${currentUserId}` },
-          () => setUnreadMessages((c) => c + 1)
-        )
-        .subscribe();
-      return () => {
-        supabase.removeChannel(channel);
-      };
-    }
-  }, [currentUserId, fetchAllData]);
+    requestNotificationPermissions(false).catch(() => {});
+  }, []);
+
+  // Re-check / prompt notification permission right after login & subscribe to real-time alerts + incoming calls
+  useEffect(() => {
+    if (!currentUserId) return;
+    requestNotificationPermissions(false).catch(() => {});
+    fetchAllData();
+
+    const resolveProfile = async (uid: string): Promise<Profile | undefined> => {
+      const local = profilesRef.current.find((p) => p.id === uid);
+      if (local) return local;
+      const { data } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', uid)
+        .maybeSingle();
+      return (data as Profile) || undefined;
+    };
+
+    const notifChannel = supabase
+      .channel(`notif-${currentUserId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${currentUserId}` },
+        async (payload) => {
+          const row = payload.new as NotificationRow;
+          if (!row?.id || seenNotifIdsRef.current.has(row.id)) return;
+          seenNotifIdsRef.current.add(row.id);
+          if (blockedUnionRef.current.has(row.actor_id)) return;
+
+          setUnreadNotifications((c) => c + 1);
+          const actor = await resolveProfile(row.actor_id);
+          const actorName = actor?.username || 'Someone';
+          const actionText =
+            row.type === 'like'
+              ? row.reel_id
+                ? 'liked your reel'
+                : 'liked your post'
+              : row.type === 'comment'
+              ? row.reel_id
+                ? 'commented on your reel'
+                : 'commented on your post'
+              : row.type === 'follow_request'
+              ? 'requested to follow you'
+              : 'started following you';
+
+          playNotificationChime();
+          showBanner({
+            id: row.id,
+            title: `@${actorName}`,
+            body: actionText,
+            avatarUrl: actor?.avatar_url,
+            username: actorName,
+            onClick: () => setTab('notifications'),
+          });
+          showSystemNotification({
+            title: 'Jovix',
+            body: `${actorName} ${actionText}`,
+            tag: `notif-${row.id}`,
+            data: { type: row.type, actorId: row.actor_id },
+          });
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages', filter: `receiver_id=eq.${currentUserId}` },
+        async (payload) => {
+          const msg = payload.new as MessageRow;
+          if (!msg?.id || seenMsgIdsRef.current.has(msg.id)) return;
+          seenMsgIdsRef.current.add(msg.id);
+          if (blockedUnionRef.current.has(msg.sender_id)) return;
+
+          const viewingSender =
+            tabRef.current === 'messages' && activeDmPeerIdRef.current === msg.sender_id;
+          if (!viewingSender) {
+            setUnreadMessages((c) => c + 1);
+          }
+
+          const sender = await resolveProfile(msg.sender_id);
+          const senderName = sender?.username || 'New message';
+          const preview = (msg.content || 'Sent you a message').slice(0, 120);
+
+          if (!viewingSender) {
+            playNotificationChime();
+            showBanner({
+              id: msg.id,
+              title: sender?.full_name || `@${senderName}`,
+              body: preview,
+              avatarUrl: sender?.avatar_url,
+              username: senderName,
+              onClick: () => {
+                setDmPeerId(msg.sender_id);
+                setUnreadMessages(0);
+                setTab('messages');
+              },
+            });
+          }
+          if (!viewingSender || (typeof document !== 'undefined' && document.hidden)) {
+            showSystemNotification({
+              title: sender?.full_name || `@${senderName}`,
+              body: preview,
+              tag: `dm-${msg.id}`,
+              data: { type: 'message', senderId: msg.sender_id },
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    // Global incoming Audio/Video call listener so calls arrive anywhere in the app
+    const callChannel = supabase
+      .channel(`calls:${currentUserId}`, {
+        config: { broadcast: { self: false, ack: false } },
+      })
+      .on('broadcast', { event: 'call-signal' }, ({ payload }) => {
+        if (!payload) return;
+        const signal = payload as CallSignalEvent;
+        if (signal.fromUserId === currentUserId) return;
+
+        if (signal.type === 'invite') {
+          if (blockedUnionRef.current.has(signal.fromUserId)) {
+            sendUserCallSignal(signal.fromUserId, {
+              type: 'reject',
+              callId: signal.callId,
+              fromUserId: currentUserId,
+              reason: 'blocked',
+            }).catch(() => {});
+            return;
+          }
+          if (activeCallRef.current && activeCallRef.current.callId !== signal.callId) {
+            sendUserCallSignal(signal.fromUserId, {
+              type: 'reject',
+              callId: signal.callId,
+              fromUserId: currentUserId,
+              reason: 'busy',
+            }).catch(() => {});
+            return;
+          }
+          const caller = signal.fromProfile;
+          setActiveCall({
+            callId: signal.callId,
+            peer: caller,
+            callType: signal.callType,
+            direction: 'incoming',
+            phase: 'incoming',
+          });
+          showSystemNotification({
+            title: `Incoming ${signal.callType === 'video' ? 'video' : 'audio'} call`,
+            body: `${caller.full_name || caller.username} is calling you on Jovix`,
+            tag: `call-${signal.callId}`,
+            data: { type: 'call', callId: signal.callId, callerId: caller.id },
+          });
+          return;
+        }
+
+        if (signal.type === 'cancel') {
+          if (activeCallRef.current?.callId === signal.callId) {
+            ringtonePlayer.stop();
+            setActiveCall(null);
+            showToast('Missed call');
+          }
+          return;
+        }
+
+        if (signal.type === 'reject') {
+          if (activeCallRef.current?.callId === signal.callId) {
+            ringtonePlayer.stop();
+            setActiveCall(null);
+            showToast(signal.reason === 'busy' ? 'User is on another call' : 'Call declined');
+          }
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(notifChannel);
+      supabase.removeChannel(callChannel);
+    };
+  }, [currentUserId, fetchAllData, showBanner, showToast]);
+
+  const handleStartCall = useCallback(
+    (peer: Profile, callType: CallType) => {
+      if (!currentUserId || peer.id === currentUserId) return;
+      if (activeCallRef.current) {
+        showToast('You are already on a call', 'info');
+        return;
+      }
+      if (blockedUnionRef.current.has(peer.id)) {
+        showToast('You cannot call a blocked account', 'error');
+        return;
+      }
+      setActiveCall({
+        callId: createCallId(currentUserId, peer.id),
+        peer,
+        callType,
+        direction: 'outgoing',
+        phase: 'outgoing',
+      });
+    },
+    [currentUserId, showToast]
+  );
 
   const openProfile = async (usernameOrId: string, byUsername = false) => {
     if (!usernameOrId) return;
@@ -509,6 +754,8 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    ringtonePlayer.stop();
+    setActiveCall(null);
     await supabase.auth.signOut();
     setPosts([]);
     setReels([]);
@@ -734,8 +981,8 @@ export default function App() {
             onOpenComments={(targetId, ownerId, kind = 'post') =>
               setCommentTarget({ kind, id: targetId, ownerId })
             }
-            onOpenShare={(title, text, url, reshareItem) =>
-              setShareTarget({ title, text, url, reshareItem })
+            onOpenShare={(title, text, url, reshareItem, mediaType) =>
+              setShareTarget({ title, text, url, reshareItem, mediaType })
             }
             onOpenProfile={openProfile}
             onOpenReel={(reelId) => {
@@ -798,8 +1045,8 @@ export default function App() {
             onOpenComments={(reelId, ownerId) =>
               setCommentTarget({ kind: 'reel', id: reelId, ownerId })
             }
-            onOpenShare={(title, text, url, reshareItem) =>
-              setShareTarget({ title, text, url, reshareItem })
+            onOpenShare={(title, text, url, reshareItem, mediaType) =>
+              setShareTarget({ title, text, url, reshareItem, mediaType })
             }
             onOpenProfile={openProfile}
             onReelMutated={(reelId, patch) =>
@@ -821,6 +1068,8 @@ export default function App() {
             blockedMeIds={blockedMeIds}
             onBlockUser={handleBlockUser}
             onUnblockUser={handleUnblockUser}
+            onStartCall={handleStartCall}
+            onActivePeerChange={handleActivePeerChange}
             onToast={showToast}
           />
         )}
@@ -864,6 +1113,9 @@ export default function App() {
               setCustomStoryGroups([{ profile: hlProfile, stories: hlStories }]);
               setStoryViewerGroupIdx(0);
             }}
+            activeStories={
+              storyGroups.find((g) => g.profile.id === (viewedProfileId || currentUserId))?.stories || []
+            }
             onOpenProfile={(uid) => openProfile(uid, false)}
             onProfileUpdated={(updated) => {
               setProfiles((prev) => {
@@ -1053,6 +1305,7 @@ export default function App() {
           title={shareTarget.title}
           shareText={shareTarget.text}
           shareUrl={shareTarget.url}
+          mediaType={shareTarget.mediaType}
           currentUserId={currentUserId}
           reshareItem={shareTarget.reshareItem}
           onAddToStory={(item) => {
@@ -1072,12 +1325,35 @@ export default function App() {
           onOpenComments={(postId, ownerId) =>
             setCommentTarget({ kind: 'post', id: postId, ownerId })
           }
-          onOpenShare={(title, text, url, reshareItem) =>
-            setShareTarget({ title, text, url, reshareItem })
+          onOpenShare={(title, text, url, reshareItem, mediaType) =>
+            setShareTarget({ title, text, url, reshareItem, mediaType })
           }
           onOpenProfile={openProfile}
         />
       )}
+
+      {/* Full-Screen Audio & Video Calling UI (WebRTC + Supabase Realtime) */}
+      {activeCall && (
+        <CallOverlay
+          session={activeCall}
+          currentUserId={currentUserId}
+          currentProfile={currentProfile}
+          onAcceptIncoming={() =>
+            setActiveCall((prev) => (prev ? { ...prev, phase: 'active' } : null))
+          }
+          onEnd={(reason) => {
+            setActiveCall(null);
+            if (reason) showToast(reason);
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {/* Real-Time In-App Notification Banner */}
+      <InAppNotificationBanner
+        alert={bannerAlert}
+        onDismiss={() => setBannerAlert(null)}
+      />
 
       <Toast message={toast?.message || null} tone={toast?.tone} />
     </div>

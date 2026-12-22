@@ -37,7 +37,13 @@ interface HomeFeedViewProps {
   onOpenStoryGroup: (index: number) => void;
   onOpenCreate: (mode: 'post' | 'reel' | 'story') => void;
   onOpenComments: (targetId: string, ownerId: string, kind?: 'post' | 'reel') => void;
-  onOpenShare: (title: string, text: string, url?: string, reshareItem?: StoryReshareCard | null) => void;
+  onOpenShare: (
+    title: string,
+    text: string,
+    url?: string,
+    reshareItem?: StoryReshareCard | null,
+    mediaType?: 'image' | 'video'
+  ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
   onOpenReel: (reelId: string) => void;
   onPostMutated: (postId: string, patch: Partial<Post>) => void;
@@ -105,49 +111,87 @@ export function HomeFeedView({
       {/* Stories Tray */}
       <section className="px-4 py-4 border-b border-[#1D1D26] overflow-x-auto no-scrollbar">
         <div className="flex items-start gap-4 min-w-max">
-          {/* Your Story CTA */}
-          <button
-            type="button"
-            onClick={() => onOpenCreate('story')}
-            className="flex flex-col items-center gap-1.5 w-[72px] cursor-pointer group shrink-0"
-          >
-            <div className="relative">
-              <div className="w-[64px] h-[64px] rounded-full bg-[#14141B] border border-[#282834] p-[2px] flex items-center justify-center">
-                <Avatar
-                  src={currentProfile?.avatar_url}
-                  username={currentProfile?.username || 'You'}
-                  size={58}
-                />
-              </div>
-              <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full jovix-gradient border-2 border-[#050507] flex items-center justify-center text-white group-hover:scale-105 transition-transform">
-                <Plus className="w-3.5 h-3.5 stroke-[2.8]" />
-              </span>
-            </div>
-            <span className="text-[11px] font-medium text-[#C2C2CE] truncate w-full text-center">
-              Your story
-            </span>
-          </button>
+          {(() => {
+            const myStoryGroupIndex = storyGroups.findIndex(
+              (g) => g.profile.id === currentUserId
+            );
+            const hasMyActiveStory = myStoryGroupIndex >= 0;
 
-          {storyGroups.map((group, idx) => (
-            <button
-              key={group.profile.id}
-              type="button"
-              onClick={() => onOpenStoryGroup(idx)}
-              className="flex flex-col items-center gap-1.5 w-[72px] cursor-pointer group shrink-0"
-            >
-              <div className="transition-transform group-hover:scale-[1.03]">
-                <Avatar
-                  src={group.profile.avatar_url}
-                  username={group.profile.username}
-                  size={60}
-                  ring
-                />
+            return (
+              <div className="flex flex-col items-center gap-1.5 w-[72px] shrink-0">
+                <div className="relative group">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (hasMyActiveStory) {
+                        onOpenStoryGroup(myStoryGroupIndex);
+                      } else {
+                        onOpenCreate('story');
+                      }
+                    }}
+                    className="cursor-pointer transition-transform group-hover:scale-[1.03] focus:outline-none"
+                    aria-label={hasMyActiveStory ? 'View your active story' : 'Create your story'}
+                  >
+                    {hasMyActiveStory ? (
+                      <Avatar
+                        src={currentProfile?.avatar_url}
+                        username={currentProfile?.username || 'You'}
+                        size={60}
+                        ring
+                      />
+                    ) : (
+                      <div className="w-[64px] h-[64px] rounded-full bg-[#14141B] border border-[#282834] p-[2px] flex items-center justify-center">
+                        <Avatar
+                          src={currentProfile?.avatar_url}
+                          username={currentProfile?.username || 'You'}
+                          size={58}
+                        />
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCreate('story');
+                    }}
+                    aria-label="Add to your story"
+                    title="Add to your story"
+                    className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full jovix-gradient border-2 border-[#050507] flex items-center justify-center text-white hover:scale-110 transition-transform cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 stroke-[2.8]" />
+                  </button>
+                </div>
+                <span className="text-[11px] font-medium text-[#C2C2CE] truncate w-full text-center">
+                  Your story
+                </span>
               </div>
-              <span className="text-[11px] font-medium text-[#F5F5F7] truncate w-full text-center">
-                {group.profile.id === currentUserId ? 'My story' : group.profile.username}
-              </span>
-            </button>
-          ))}
+            );
+          })()}
+
+          {storyGroups.map((group, idx) => {
+            if (group.profile.id === currentUserId) return null;
+            return (
+              <button
+                key={group.profile.id}
+                type="button"
+                onClick={() => onOpenStoryGroup(idx)}
+                className="flex flex-col items-center gap-1.5 w-[72px] cursor-pointer group shrink-0"
+              >
+                <div className="transition-transform group-hover:scale-[1.03]">
+                  <Avatar
+                    src={group.profile.avatar_url}
+                    username={group.profile.username}
+                    size={60}
+                    ring
+                  />
+                </div>
+                <span className="text-[11px] font-medium text-[#F5F5F7] truncate w-full text-center">
+                  {group.profile.username}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -198,7 +242,8 @@ export function HomeFeedView({
                     item.data.caption ||
                       `Check out @${item.data.profile?.username || 'this post'} on Jovix`,
                     item.data.media_url,
-                    reshare
+                    reshare,
+                    item.data.media_type
                   );
                 }}
                 onOpenProfile={onOpenProfile}
@@ -235,7 +280,8 @@ export function HomeFeedView({
                     item.data.caption ||
                       `Watch @${item.data.profile?.username || 'this reel'} on Jovix`,
                     item.data.video_url,
-                    reshare
+                    reshare,
+                    'video'
                   );
                 }}
                 onOpenProfile={onOpenProfile}

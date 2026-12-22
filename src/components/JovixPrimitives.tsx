@@ -159,6 +159,61 @@ export function Toast({ message, tone = 'info' }: { message: string | null; tone
   );
 }
 
+export interface InAppBannerAlert {
+  id: string;
+  title: string;
+  body: string;
+  avatarUrl?: string | null;
+  username?: string | null;
+  onClick?: () => void;
+}
+
+export function InAppNotificationBanner({
+  alert,
+  onDismiss,
+}: {
+  alert: InAppBannerAlert | null;
+  onDismiss: () => void;
+}) {
+  if (!alert) return null;
+  return (
+    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[150] w-[calc(100%-24px)] max-w-sm animate-slide-up pt-safe">
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={() => {
+          alert.onClick?.();
+          onDismiss();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            alert.onClick?.();
+            onDismiss();
+          }
+        }}
+        className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl bg-[#14141D]/95 backdrop-blur-xl border border-[#EC4899]/40 shadow-2xl cursor-pointer hover:border-[#EC4899]/70 transition-colors"
+      >
+        <Avatar src={alert.avatarUrl} username={alert.username || alert.title} size={38} ring />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-bold text-[#F5F5F7] truncate">{alert.title}</p>
+          <p className="text-xs text-[#C2C2CE] truncate">{alert.body}</p>
+        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onDismiss();
+          }}
+          className="text-[11px] font-semibold text-[#9494A3] hover:text-white px-2 py-1 rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+          aria-label="Dismiss notification"
+        >
+          Dismiss
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function EmptyState({
   icon,
   title,

@@ -1,4 +1,10 @@
 import type { FilterPreset, StoryOverlaysLayout } from '../types/database';
+import {
+  getCapacitorPlugin,
+  isNativeCapacitor,
+  type CapacitorFilesystemPlugin,
+  type CapacitorSharePlugin,
+} from './notifications';
 
 export const FILTER_PRESETS: { name: FilterPreset; className: string; previewBg: string }[] = [
   { name: 'Normal', className: 'filter-normal', previewBg: 'from-zinc-700 to-zinc-900' },
@@ -130,6 +136,118 @@ export function shareContent(title: string, text: string, url?: string): Promise
       .catch(() => false);
   }
   return Promise.resolve(false);
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] : result;
+      resolve(base64);
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to encode video'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export type VideoShareResult =
+  | { status: 'shared-file' }
+  | { status: 'shared-link' }
+  | { status: 'cancelled' }
+  | { status: 'failed'; message: string };
+
+/**
+ * Downloads the actual MP4 video as a Blob/File and shares it via Capacitor Share/Filesystem
+ * (on Android/iOS) or Web Share API (`navigator.share({ files: [videoFile] })`).
+ * Falls back cleanly to link sharing only when the device does not support file sharing.
+ */
+export async function shareVideoFile(
+  videoUrl: string,
+  title: string,
+  text: string,
+  fileName = 'jovix-reel.mp4'
+): Promise<VideoShareResult> {
+  const safeUrl = safeMediaUrl(videoUrl);
+  if (!safeUrl) {
+    return { status: 'failed', message: 'Invalid video URL' };
+  }
+
+  const capShare = getCapacitorPlugin<CapacitorSharePlugin>('Share');
+  const capFs = getCapacitorPlugin<CapacitorFilesystemPlugin>('Filesystem');
+  const hasNativeShare = Boolean(isNativeCapacitor() && capShare?.share && capFs?.writeFile);
+  const hasWebShareFn = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  // Attempt to download the actual .mp4 video file first
+  let videoBlob: Blob | null = null;
+  try {
+    const response = await fetch(safeUrl, { mode: 'cors' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const rawBlob = await response.blob();
+    videoBlob =
+      rawBlob.type && rawBlob.type.startsWith('video/')
+        ? rawBlob
+        : new Blob([rawBlob], { type: 'video/mp4' });
+  } catch {
+    videoBlob = null;
+  }
+
+  // 1. Native Android/iOS Capacitor Filesystem + Share
+  if (videoBlob && hasNativeShare && capFs?.writeFile && capShare?.share) {
+    try {
+      const base64Data = await blobToBase64(videoBlob);
+      const written = await capFs.writeFile({
+        path: fileName,
+        data: base64Data,
+        directory: 'CACHE',
+        recursive: true,
+      });
+      if (written?.uri) {
+        await capShare.share({
+          title,
+          text,
+          files: [written.uri],
+          dialogTitle: 'Share video',
+        });
+        return { status: 'shared-file' };
+      }
+    } catch (err) {
+      if (err instanceof Error && /cancel|abort/i.test(err.message)) {
+        return { status: 'cancelled' };
+      }
+      // Fall through to web share / link fallback
+    }
+  }
+
+  // 2. Web Share API with File object (`navigator.share({ files: [videoFile] })`)
+  if (videoBlob && hasWebShareFn) {
+    const videoFile = new File([videoBlob], fileName, { type: 'video/mp4' });
+    const canShareFiles =
+      typeof navigator.canShare === 'function'
+        ? navigator.canShare({ files: [videoFile] })
+        : false;
+    if (canShareFiles) {
+      try {
+        await navigator.share({
+          title,
+          text,
+          files: [videoFile],
+        });
+        return { status: 'shared-file' };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return { status: 'cancelled' };
+        }
+        // Fall through to link fallback
+      }
+    }
+  }
+
+  // 3. Fallback to link sharing only when file sharing is unsupported or download failed
+  const ok = await shareContent(title, text, safeUrl);
+  return ok
+    ? { status: 'shared-link' }
+    : { status: 'failed', message: 'Could not share video right now' };
 }
 
 export function formatCount(n?: number): string {

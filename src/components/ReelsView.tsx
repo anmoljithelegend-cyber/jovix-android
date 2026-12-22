@@ -26,7 +26,13 @@ interface ReelsViewProps {
   loading: boolean;
   onOpenCreate: (mode: 'reel') => void;
   onOpenComments: (reelId: string, ownerId: string) => void;
-  onOpenShare: (title: string, text: string, url?: string, reshareItem?: StoryReshareCard | null) => void;
+  onOpenShare: (
+    title: string,
+    text: string,
+    url?: string,
+    reshareItem?: StoryReshareCard | null,
+    mediaType?: 'image' | 'video'
+  ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
   onReelMutated: (reelId: string, patch: Partial<Reel>) => void;
   onDeleteReel: (reel: Reel) => Promise<void>;
@@ -142,7 +148,8 @@ export function ReelsView({
               `${reel.profile?.username || 'Reel'} on Jovix`,
               reel.caption || `Watch @${reel.profile?.username || 'this reel'} on Jovix`,
               reel.video_url,
-              reshare
+              reshare,
+              'video'
             );
           }}
           onOpenProfile={onOpenProfile}

@@ -548,6 +548,10 @@ fun HomeScreen(
         ) {
             // Stories Tray
             item {
+                val ownProfile = state.currentUserId?.let { uid -> state.profiles.find { it.id == uid } }
+                val myStoryGroupIndex = storyGroups.indexOfFirst { it.profile.id == state.currentUserId }
+                val hasMyActiveStory = myStoryGroupIndex >= 0
+
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -555,46 +559,88 @@ fun HomeScreen(
                     item {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onOpenCreateStory() }
+                            modifier = Modifier.width(72.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(66.dp)
-                                    .clip(CircleShape)
-                                    .background(JovixElevated)
-                                    .border(1.dp, JovixBorder, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Your Story", tint = JovixPink)
+                            Box(modifier = Modifier.size(68.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (hasMyActiveStory) {
+                                                Modifier.background(JovixGradientBrush, CircleShape).padding(3.dp)
+                                            } else {
+                                                Modifier
+                                                    .background(JovixElevated, CircleShape)
+                                                    .border(1.dp, JovixBorder, CircleShape)
+                                                    .padding(2.dp)
+                                            }
+                                        )
+                                        .clickable {
+                                            if (hasMyActiveStory) onOpenStoryGroup(myStoryGroupIndex)
+                                            else onOpenCreateStory()
+                                        }
+                                ) {
+                                    AsyncImage(
+                                        model = ownProfile?.avatarUrl,
+                                        contentDescription = if (hasMyActiveStory) "View your active story" else "Create your story",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(JovixSurface)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(JovixGradientBrush)
+                                        .border(2.dp, JovixBg, CircleShape)
+                                        .clickable { onOpenCreateStory() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Add to your story",
+                                        tint = androidx.compose.ui.graphics.Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text("Your story", fontSize = 11.sp, color = JovixMuted)
+                            Text("Your story", fontSize = 11.sp, color = JovixMuted, maxLines = 1)
                         }
                     }
                     items(storyGroups.size) { index ->
                         val group = storyGroups[index]
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clickable { onOpenStoryGroup(index) }
-                        ) {
-                            Box(
+                        if (group.profile.id != state.currentUserId) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
-                                    .size(68.dp)
-                                    .background(JovixGradientBrush, CircleShape)
-                                    .padding(3.dp)
+                                    .width(72.dp)
+                                    .clickable { onOpenStoryGroup(index) }
                             ) {
-                                AsyncImage(
-                                    model = group.profile.avatarUrl,
-                                    contentDescription = group.profile.username,
-                                    contentScale = ContentScale.Crop,
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .background(JovixSurface)
-                                )
+                                        .size(68.dp)
+                                        .background(JovixGradientBrush, CircleShape)
+                                        .padding(3.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = group.profile.avatarUrl,
+                                        contentDescription = group.profile.username,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(CircleShape)
+                                            .background(JovixSurface)
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(group.profile.username, fontSize = 11.sp, color = JovixText, maxLines = 1)
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(group.profile.username, fontSize = 11.sp, color = JovixText)
                         }
                     }
                 }
@@ -5018,6 +5064,9 @@ fun SettingsAndActivityScreen(
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -5047,6 +5096,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import com.myzyra.jovix.ui.JovixUiState
 import com.myzyra.jovix.ui.theme.*
+import java.time.Instant
 
 @Composable
 fun ProfileScreen(
@@ -5058,13 +5108,24 @@ fun ProfileScreen(
     onSaveNote: (String) -> Unit,
     onCreateHighlight: (String) -> Unit,
     onBlockUser: (String) -> Unit,
-    onUnblockUser: (String) -> Unit
+    onUnblockUser: (String) -> Unit,
+    onOpenActiveStory: (String) -> Unit = {},
+    onUploadAvatar: (ByteArray) -> Unit = {}
 ) {
     val context = LocalContext.current
     val profile = state.profiles.find { it.id == userId }
     val isOwn = userId == state.currentUserId
     val isBlockedByMe = !isOwn && userId in state.blockedByMeIds
     val isBlockedMe = !isOwn && userId in state.blockedMeIds
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && isOwn) {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes != null) onUploadAvatar(bytes)
+        }
+    }
 
     var otherMenuOpen by remember { mutableStateOf(false) }
     var showBlockDialog by remember { mutableStateOf(false) }
@@ -5190,18 +5251,47 @@ fun ProfileScreen(
                         )
                     }
                     Spacer(Modifier.height(4.dp))
+                    val nowMillis = System.currentTimeMillis()
+                    val hasActiveStory = !isBlockedByMe && state.stories.any { s ->
+                        s.userId == userId && runCatching {
+                            Instant.parse(s.expiresAt).toEpochMilli() > nowMillis
+                        }.getOrDefault(true)
+                    }
                     Box {
-                        AsyncImage(
-                            model = profile?.avatarUrl,
-                            contentDescription = profile?.username,
-                            contentScale = ContentScale.Crop,
+                        Box(
                             modifier = Modifier
-                                .size(84.dp)
+                                .size(86.dp)
                                 .clip(CircleShape)
-                                .background(JovixGradientBrush)
-                                .padding(2.dp)
-                                .clip(CircleShape)
-                        )
+                                .then(
+                                    if (hasActiveStory) {
+                                        Modifier.background(JovixGradientBrush, CircleShape).padding(3.dp)
+                                    } else {
+                                        Modifier
+                                            .background(JovixSurface, CircleShape)
+                                            .border(2.dp, JovixBorder, CircleShape)
+                                            .padding(2.dp)
+                                    }
+                                )
+                                .clickable(enabled = hasActiveStory || isOwn) {
+                                    if (hasActiveStory) {
+                                        onOpenActiveStory(userId)
+                                    } else if (isOwn) {
+                                        avatarPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                }
+                        ) {
+                            AsyncImage(
+                                model = profile?.avatarUrl,
+                                contentDescription = if (hasActiveStory) "View active story" else profile?.username,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(JovixElevated)
+                            )
+                        }
                         if (isOwn) {
                             Box(
                                 modifier = Modifier
@@ -5209,9 +5299,14 @@ fun ProfileScreen(
                                     .size(26.dp)
                                     .clip(CircleShape)
                                     .background(JovixGradientBrush)
-                                    .border(2.dp, JovixBg, CircleShape),
+                                    .border(2.dp, JovixBg, CircleShape)
+                                    .clickable {
+                                        avatarPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
                                 contentAlignment = Alignment.Center
-                            ) { Icon(Icons.Default.Add, null, tint = Color.White, modifier = Modifier.size(15.dp)) }
+                            ) { Icon(Icons.Default.Add, contentDescription = "Change profile photo", tint = Color.White, modifier = Modifier.size(15.dp)) }
                         }
                     }
                 }
@@ -5752,7 +5847,28 @@ fun JovixApp(vm: MainViewModel = viewModel()) {
                         }
                     },
                     onBlockUser = { targetId -> vm.blockUser(targetId) },
-                    onUnblockUser = { targetId -> vm.unblockUser(targetId) }
+                    onUnblockUser = { targetId -> vm.unblockUser(targetId) },
+                    onOpenActiveStory = { targetId ->
+                        val idx = storyGroups.indexOfFirst { it.profile.id == targetId }
+                        if (idx >= 0) storyGroupIdx = idx
+                    },
+                    onUploadAvatar = { bytes ->
+                        val uid = state.currentUserId ?: return@ProfileScreen
+                        val p = vm.profileFor(uid) ?: return@ProfileScreen
+                        scope.launch {
+                            runCatching {
+                                val url = vm.repository().uploadToMedia(bytes, "avatars", "jpg")
+                                vm.repository().updateProfile(
+                                    uid,
+                                    p.fullName.orEmpty(),
+                                    p.username,
+                                    p.bio.orEmpty(),
+                                    p.isPrivate,
+                                    url
+                                )
+                            }.onSuccess { vm.refreshAll() }
+                        }
+                    }
                 )
             }
         }

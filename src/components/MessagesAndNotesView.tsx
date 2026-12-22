@@ -10,9 +10,12 @@ import {
   Search,
   MoreVertical,
   Ban,
+  Phone,
+  Video,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { timeAgo, formatError } from '../lib/helpers';
+import type { CallType } from '../lib/webrtcCall';
 import type { MessageRow, NoteRow, Profile } from '../types/database';
 import { Avatar, EmptyState } from './JovixPrimitives';
 
@@ -25,6 +28,8 @@ interface MessagesAndNotesViewProps {
   blockedMeIds: Set<string>;
   onBlockUser: (targetUserId: string) => Promise<void>;
   onUnblockUser: (targetUserId: string) => Promise<void>;
+  onStartCall: (peer: Profile, callType: CallType) => void;
+  onActivePeerChange?: (peerId: string | null) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -37,6 +42,8 @@ export function MessagesAndNotesView({
   blockedMeIds,
   onBlockUser,
   onUnblockUser,
+  onStartCall,
+  onActivePeerChange,
   onToast,
 }: MessagesAndNotesViewProps) {
   const [notes, setNotes] = useState<NoteRow[]>([]);
@@ -129,6 +136,13 @@ export function MessagesAndNotesView({
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, activePeer?.id]);
+
+  useEffect(() => {
+    onActivePeerChange?.(activePeer?.id || null);
+    return () => {
+      onActivePeerChange?.(null);
+    };
+  }, [activePeer?.id, onActivePeerChange]);
 
   // Mark messages from active peer as read
   useEffect(() => {
@@ -428,7 +442,29 @@ export function MessagesAndNotesView({
                 </div>
               </div>
 
-              <div className="relative shrink-0">
+              <div className="flex items-center gap-1 shrink-0 relative">
+                {!activePeerBlockedByMe && !activePeerBlockedMe && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onStartCall(activePeer, 'audio')}
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] hover:text-[#FF6B2B] transition-colors cursor-pointer"
+                      aria-label={`Audio call ${activePeer.username}`}
+                      title="Audio call"
+                    >
+                      <Phone className="w-[18px] h-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStartCall(activePeer, 'video')}
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] hover:text-[#EC4899] transition-colors cursor-pointer"
+                      aria-label={`Video call ${activePeer.username}`}
+                      title="Video call"
+                    >
+                      <Video className="w-[19px] h-[19px]" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setPeerMenuOpen((v) => !v)}

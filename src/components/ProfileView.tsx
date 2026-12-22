@@ -67,6 +67,7 @@ interface ProfileViewProps {
   onOpenReels: () => void;
   onOpenNotifications: () => void;
   onOpenHighlight: (profile: Profile, stories: Story[]) => void;
+  activeStories?: Story[];
   onOpenProfile: (userId: string) => void;
   onProfileUpdated: (updated: Profile) => void;
   onSignOut: () => void;
@@ -90,6 +91,7 @@ export function ProfileView({
   onOpenReels,
   onOpenNotifications,
   onOpenHighlight,
+  activeStories: activeStoriesProp,
   onOpenProfile,
   onProfileUpdated,
   onSignOut,
@@ -588,6 +590,22 @@ export function ProfileView({
   const safeWebsite = safeExternalUrl(profile.website_url);
   const songSrc = safeMediaUrl(profile.profile_song_url);
 
+  const nowMs = Date.now();
+  const activeProfileStories: Story[] = isBlockedByMe
+    ? []
+    : activeStoriesProp !== undefined
+    ? activeStoriesProp
+    : userStories
+        .filter(
+          (s) =>
+            new Date(s.expires_at).getTime() > nowMs &&
+            (isOwn || s.audience !== 'close_friends')
+        )
+        .sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        );
+  const hasActiveStory = activeProfileStories.length > 0;
+
   const handleConfirmBlock = async () => {
     setBlocking(true);
     try {
@@ -727,7 +745,29 @@ export function ProfileView({
               </button>
             )}
 
-            <Avatar src={profile.avatar_url} username={profile.username} size={86} ring />
+            {hasActiveStory ? (
+              <button
+                type="button"
+                onClick={() => onOpenHighlight(profile, activeProfileStories)}
+                className="block rounded-full cursor-pointer transition-transform hover:scale-[1.03] focus:outline-none"
+                aria-label={`View ${isOwn ? 'your' : `@${profile.username}'s`} active story`}
+                title="View active story"
+              >
+                <Avatar src={profile.avatar_url} username={profile.username} size={86} ring />
+              </button>
+            ) : isOwn ? (
+              <label
+                title="Update profile photo"
+                className="block rounded-full border-2 border-[#282834] p-[2px] cursor-pointer hover:border-[#EC4899]/60 transition-colors"
+              >
+                <Avatar src={profile.avatar_url} username={profile.username} size={82} />
+                <input type="file" accept="image/*" onChange={handleAvatarChange} className="sr-only" />
+              </label>
+            ) : (
+              <div className="rounded-full border-2 border-[#282834] p-[2px]">
+                <Avatar src={profile.avatar_url} username={profile.username} size={82} />
+              </div>
+            )}
 
             {isOwn && (
               <label

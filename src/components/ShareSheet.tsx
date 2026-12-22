@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Search, Send, Share2, Check, Loader2, PlusCircle, Film } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { shareContent, formatError, safeMediaUrl } from '../lib/helpers';
+import { shareContent, shareVideoFile, formatError, safeMediaUrl } from '../lib/helpers';
 import type { Profile, StoryReshareCard } from '../types/database';
 import { Avatar } from './JovixPrimitives';
 
@@ -9,6 +9,7 @@ interface ShareSheetProps {
   title: string;
   shareText: string;
   shareUrl?: string;
+  mediaType?: 'image' | 'video';
   currentUserId: string;
   reshareItem?: StoryReshareCard | null;
   onAddToStory?: (item: StoryReshareCard) => void;
@@ -20,6 +21,7 @@ export function ShareSheet({
   title,
   shareText,
   shareUrl,
+  mediaType,
   currentUserId,
   reshareItem,
   onAddToStory,
@@ -31,6 +33,14 @@ export function ShareSheet({
   const [loading, setLoading] = useState(true);
   const [sentIds, setSentIds] = useState<Set<string>>(new Set());
   const [sendingId, setSendingId] = useState<string | null>(null);
+  const [preparingVideo, setPreparingVideo] = useState(false);
+
+  const isVideoShare =
+    Boolean(shareUrl) &&
+    (mediaType === 'video' ||
+      reshareItem?.mediaType === 'video' ||
+      reshareItem?.kind === 'reel' ||
+      /\.(mp4|mov|webm|m4v)(\?|$)/i.test(shareUrl || ''));
 
   useEffect(() => {
     let active = true;
@@ -79,6 +89,30 @@ export function ShareSheet({
   };
 
   const handleSystemShare = async () => {
+    if (isVideoShare && shareUrl) {
+      if (preparingVideo) return;
+      setPreparingVideo(true);
+      try {
+        const fileName = reshareItem?.kind === 'reel' ? 'jovix-reel.mp4' : 'jovix-video.mp4';
+        const result = await shareVideoFile(shareUrl, title, shareText, fileName);
+        if (result.status === 'shared-file') {
+          onToast('Video shared');
+        } else if (result.status === 'shared-link') {
+          onToast('File share not supported on this device — link shared instead');
+        } else if (result.status === 'failed') {
+          onToast(result.message, 'error');
+        }
+      } finally {
+        setPreparingVideo(false);
+      }
+      return;
+    }
+
+    const ok = await shareContent(title, shareText, shareUrl);
+    onToast(ok ? 'Link ready to share' : 'Could not share right now', ok ? 'info' : 'error');
+  };
+
+  const handleLinkFallbackShare = async () => {
     const ok = await shareContent(title, shareText, shareUrl);
     onToast(ok ? 'Link ready to share' : 'Could not share right now', ok ? 'info' : 'error');
   };
@@ -211,15 +245,46 @@ export function ShareSheet({
           )}
         </div>
 
-        <div className="p-4 border-t border-[#24242E] pb-safe">
+        <div className="p-4 border-t border-[#24242E] pb-safe space-y-2">
           <button
             type="button"
+            disabled={preparingVideo}
             onClick={handleSystemShare}
-            className="w-full h-11 rounded-xl bg-[#18181F] border border-[#2C2C38] hover:border-[#EC4899]/50 text-sm font-semibold text-[#F5F5F7] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className={`w-full h-11 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-75 ${
+              isVideoShare
+                ? 'jovix-gradient text-white hover:opacity-95'
+                : 'bg-[#18181F] border border-[#2C2C38] hover:border-[#EC4899]/50 text-[#F5F5F7]'
+            }`}
           >
-            <Share2 className="w-4 h-4" />
-            <span>Share link</span>
+            {preparingVideo ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Preparing video to share...</span>
+              </>
+            ) : isVideoShare ? (
+              <>
+                <Film className="w-4 h-4" />
+                <span>Share video file</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-4 h-4" />
+                <span>Share link</span>
+              </>
+            )}
           </button>
+
+          {isVideoShare && (
+            <button
+              type="button"
+              disabled={preparingVideo}
+              onClick={handleLinkFallbackShare}
+              className="w-full h-9 rounded-xl bg-[#18181F] border border-[#2C2C38] hover:border-[#EC4899]/50 text-xs font-medium text-[#C2C2CE] hover:text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Copy or share link instead</span>
+            </button>
+          )}
         </div>
       </div>
     </div>
