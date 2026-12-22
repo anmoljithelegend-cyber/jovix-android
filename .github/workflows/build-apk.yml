@@ -39,7 +39,7 @@ jobs:
             "webDir": "dist"
           }
           EOF
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 --legacy-peer-deps
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/local-notifications@7 @capacitor/share@7 @capacitor/filesystem@7 --legacy-peer-deps
           npx cap add android
           npx cap sync android
 
@@ -58,7 +58,9 @@ jobs:
       - name: Configure Permissions & Permanent Keystore
         run: |
           cd android
-          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />|' app/src/main/AndroidManifest.xml
+          sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />|' app/src/main/AndroidManifest.xml
+          sed -i 's/versionCode 1/versionCode 2/' app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "1.1.0"/' app/build.gradle
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jovix,O=MyZyra,C=IN" || true
 
       - name: Accept SDK Licenses & Build APK
@@ -68,7 +70,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Jovix v1.0.0 APK
+      - name: Upload Jovix v1.1.0 APK
         uses: actions/upload-artifact@v4
         with:
           name: Jovix-v1.0.0-apk
