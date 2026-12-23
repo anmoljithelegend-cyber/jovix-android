@@ -1,4 +1,4 @@
-import type { FilterPreset, StoryOverlaysLayout } from '../types/database';
+import type { FilterPreset, Post, Reel, StoryOverlaysLayout } from '../types/database';
 import {
   getCapacitorPlugin,
   isNativeCapacitor,
@@ -158,27 +158,31 @@ export type VideoShareResult =
   | { status: 'failed'; message: string };
 
 /**
- * Downloads the actual MP4 video as a Blob/File and shares it via Capacitor Share/Filesystem
- * (on Android/iOS) or Web Share API (`navigator.share({ files: [videoFile] })`).
- * Falls back cleanly to link sharing only when the device does not support file sharing.
+ * Downloads the actual MP4 video as a Blob/File, saves it to Capacitor Directory.Cache
+ * (`jovix_shared_reel.mp4`), resolves its native file URI via `Filesystem.getUri`, and shares
+ * the actual video file via Capacitor `Share.share({ files: [uri.uri], title: 'Watch on Jovix' })`.
+ * Falls back to `navigator.share` only when running in a web browser.
  */
 export async function shareVideoFile(
   videoUrl: string,
-  title: string,
-  text: string,
-  fileName = 'jovix-reel.mp4'
+  title = 'Watch on Jovix',
+  text = '',
+  fileName = 'jovix_shared_reel.mp4'
 ): Promise<VideoShareResult> {
   const safeUrl = safeMediaUrl(videoUrl);
   if (!safeUrl) {
     return { status: 'failed', message: 'Invalid video URL' };
   }
 
+  const shareTitle = title.trim() || 'Watch on Jovix';
   const capShare = getCapacitorPlugin<CapacitorSharePlugin>('Share');
   const capFs = getCapacitorPlugin<CapacitorFilesystemPlugin>('Filesystem');
-  const hasNativeShare = Boolean(isNativeCapacitor() && capShare?.share && capFs?.writeFile);
+  const hasNativeShare = Boolean(
+    capShare?.share && capFs?.writeFile && (isNativeCapacitor() || typeof capFs.getUri === 'function')
+  );
   const hasWebShareFn = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
-  // Attempt to download the actual .mp4 video file first
+  // Fetch the actual .mp4 video file as a Blob
   let videoBlob: Blob | null = null;
   try {
     const response = await fetch(safeUrl, { mode: 'cors' });
@@ -192,7 +196,7 @@ export async function shareVideoFile(
     videoBlob = null;
   }
 
-  // 1. Native Android/iOS Capacitor Filesystem + Share
+  // 1. Native Android/iOS Capacitor Filesystem.writeFile -> Filesystem.getUri -> Share.share
   if (videoBlob && hasNativeShare && capFs?.writeFile && capShare?.share) {
     try {
       const base64Data = await blobToBase64(videoBlob);
@@ -202,12 +206,26 @@ export async function shareVideoFile(
         directory: 'CACHE',
         recursive: true,
       });
-      if (written?.uri) {
+
+      let fileUri = written?.uri || '';
+      if (typeof capFs.getUri === 'function') {
+        try {
+          const uriResult = await capFs.getUri({
+            path: fileName,
+            directory: 'CACHE',
+          });
+          if (uriResult?.uri) {
+            fileUri = uriResult.uri;
+          }
+        } catch {
+          // Keep written.uri if getUri fails on older plugin versions
+        }
+      }
+
+      if (fileUri) {
         await capShare.share({
-          title,
-          text,
-          files: [written.uri],
-          dialogTitle: 'Share video',
+          files: [fileUri],
+          title: shareTitle,
         });
         return { status: 'shared-file' };
       }
@@ -215,11 +233,11 @@ export async function shareVideoFile(
       if (err instanceof Error && /cancel|abort/i.test(err.message)) {
         return { status: 'cancelled' };
       }
-      // Fall through to web share / link fallback
+      // Fall through to web share fallback
     }
   }
 
-  // 2. Web Share API with File object (`navigator.share({ files: [videoFile] })`)
+  // 2. Web browser fallback via Web Share API (`navigator.share`)
   if (videoBlob && hasWebShareFn) {
     const videoFile = new File([videoBlob], fileName, { type: 'video/mp4' });
     const canShareFiles =
@@ -229,7 +247,7 @@ export async function shareVideoFile(
     if (canShareFiles) {
       try {
         await navigator.share({
-          title,
+          title: shareTitle,
           text,
           files: [videoFile],
         });
@@ -238,16 +256,99 @@ export async function shareVideoFile(
         if (err instanceof DOMException && err.name === 'AbortError') {
           return { status: 'cancelled' };
         }
-        // Fall through to link fallback
+        // Fall through to link share fallback
       }
     }
   }
 
-  // 3. Fallback to link sharing only when file sharing is unsupported or download failed
-  const ok = await shareContent(title, text, safeUrl);
+  // 3. Desktop web browser fallback: link share / clipboard copy
+  const ok = await shareContent(shareTitle, text, safeUrl);
   return ok
     ? { status: 'shared-link' }
     : { status: 'failed', message: 'Could not share video right now' };
+}
+
+export interface ParsedSharedVideoMessage {
+  videoUrl: string;
+  isReel: boolean;
+  reelId?: string;
+  postId?: string;
+  creatorUsername: string | null;
+  creatorAvatarUrl?: string | null;
+  caption: string | null;
+}
+
+const VIDEO_URL_REGEX =
+  /https?:\/\/[^\s<>"{}|\\^`[\]]+(?:\.(?:mp4|mov|webm|m4v)(?:\?[^\s<>"{}|\\^`[\]]*)?)/i;
+
+/**
+ * Detects shared Reel / Video Post URLs (including existing Supabase `.mp4` links)
+ * inside a DM message and returns rich preview card metadata without exposing the raw URL.
+ */
+export function parseSharedVideoMessage(
+  content: string,
+  reels: Reel[] = [],
+  posts: Post[] = []
+): ParsedSharedVideoMessage | null {
+  if (!content) return null;
+  const match = content.match(VIDEO_URL_REGEX);
+  if (!match) return null;
+
+  const rawUrl = match[0].replace(/[.,;)]+$/, '');
+  const videoUrl = safeMediaUrl(rawUrl);
+  if (!videoUrl) return null;
+
+  const normalizedUrl = videoUrl.split('?')[0].toLowerCase();
+  const matchedReel = reels.find((r) => (r.video_url || '').split('?')[0].toLowerCase() === normalizedUrl);
+  const matchedPost = posts.find(
+    (p) => p.media_type === 'video' && (p.media_url || '').split('?')[0].toLowerCase() === normalizedUrl
+  );
+
+  // Remove the raw URL from text to inspect caption / creator handle
+  const textWithoutUrl = content
+    .replace(match[0], '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  // Try to detect creator @username from matched reel/post or message text
+  let creatorUsername: string | null =
+    matchedReel?.profile?.username || matchedPost?.profile?.username || null;
+  if (!creatorUsername) {
+    const joined = textWithoutUrl.join(' ');
+    const mentionMatch = joined.match(/@([a-zA-Z0-9._]{2,30})/);
+    if (mentionMatch) {
+      creatorUsername = mentionMatch[1];
+    }
+  }
+
+  const isBoilerplateLine = (line: string) =>
+    /^shared a (reel|post|video)( by @[a-zA-Z0-9._]+)?$/i.test(line) ||
+    /^watch @[a-zA-Z0-9._]+ on jovix$/i.test(line) ||
+    /^check out @[a-zA-Z0-9._]+ on jovix$/i.test(line) ||
+    /^check this out on jovix$/i.test(line);
+
+  const customLines = textWithoutUrl.filter((line) => !isBoilerplateLine(line));
+  const caption =
+    customLines.join(' ').trim() ||
+    matchedReel?.caption?.trim() ||
+    matchedPost?.caption?.trim() ||
+    null;
+
+  const isReel =
+    Boolean(matchedReel) ||
+    /\/reels?\//i.test(videoUrl) ||
+    (!matchedPost && /reel/i.test(textWithoutUrl.join(' ')));
+
+  return {
+    videoUrl,
+    isReel,
+    reelId: matchedReel?.id,
+    postId: matchedPost?.id,
+    creatorUsername,
+    creatorAvatarUrl: matchedReel?.profile?.avatar_url || matchedPost?.profile?.avatar_url || null,
+    caption,
+  };
 }
 
 export function formatCount(n?: number): string {

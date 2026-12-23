@@ -71,7 +71,20 @@ export function ShareSheet({
     if (sendingId || sentIds.has(recipient.id)) return;
     setSendingId(recipient.id);
     try {
-      const messageBody = shareUrl ? `${shareText}\n${shareUrl}` : shareText;
+      let messageBody: string;
+      if (isVideoShare && shareUrl) {
+        const creatorHandle = reshareItem?.creatorUsername?.replace(/^@/, '');
+        const kindLabel = reshareItem?.kind === 'reel' ? 'reel' : 'video';
+        const header = creatorHandle
+          ? `Shared a ${kindLabel} by @${creatorHandle}`
+          : shareText.trim() || `Shared a ${kindLabel}`;
+        const caption = reshareItem?.caption?.trim();
+        messageBody = caption
+          ? `${header}\n${caption}\n${shareUrl}`
+          : `${header}\n${shareUrl}`;
+      } else {
+        messageBody = shareUrl ? `${shareText}\n${shareUrl}` : shareText;
+      }
       const { error } = await supabase.from('messages').insert({
         sender_id: currentUserId,
         receiver_id: recipient.id,
@@ -93,12 +106,16 @@ export function ShareSheet({
       if (preparingVideo) return;
       setPreparingVideo(true);
       try {
-        const fileName = reshareItem?.kind === 'reel' ? 'jovix-reel.mp4' : 'jovix-video.mp4';
-        const result = await shareVideoFile(shareUrl, title, shareText, fileName);
+        const result = await shareVideoFile(
+          shareUrl,
+          'Watch on Jovix',
+          shareText,
+          'jovix_shared_reel.mp4'
+        );
         if (result.status === 'shared-file') {
-          onToast('Video shared');
+          onToast('Video file ready to share');
         } else if (result.status === 'shared-link') {
-          onToast('File share not supported on this device — link shared instead');
+          onToast('Shared link (browser does not support file sharing)');
         } else if (result.status === 'failed') {
           onToast(result.message, 'error');
         }
@@ -259,12 +276,12 @@ export function ShareSheet({
             {preparingVideo ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Preparing video to share...</span>
+                <span>Preparing video...</span>
               </>
             ) : isVideoShare ? (
               <>
                 <Film className="w-4 h-4" />
-                <span>Share video file</span>
+                <span>Share Video File</span>
               </>
             ) : (
               <>

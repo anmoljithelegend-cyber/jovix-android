@@ -43,6 +43,10 @@ export interface CapacitorFilesystemPlugin {
     directory: string;
     recursive?: boolean;
   }) => Promise<{ uri: string }>;
+  getUri?: (options: {
+    path: string;
+    directory: string;
+  }) => Promise<{ uri: string }>;
 }
 
 interface CapacitorGlobal {

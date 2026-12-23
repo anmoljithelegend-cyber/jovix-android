@@ -12,11 +12,21 @@ import {
   Ban,
   Phone,
   Video,
+  Film,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { timeAgo, formatError } from '../lib/helpers';
+import {
+  timeAgo,
+  formatError,
+  parseSharedVideoMessage,
+  type ParsedSharedVideoMessage,
+} from '../lib/helpers';
 import type { CallType } from '../lib/webrtcCall';
-import type { MessageRow, NoteRow, Profile } from '../types/database';
+import type { MessageRow, NoteRow, Post, Profile, Reel } from '../types/database';
 import { Avatar, EmptyState } from './JovixPrimitives';
 
 interface MessagesAndNotesViewProps {
@@ -30,6 +40,10 @@ interface MessagesAndNotesViewProps {
   onUnblockUser: (targetUserId: string) => Promise<void>;
   onStartCall: (peer: Profile, callType: CallType) => void;
   onActivePeerChange?: (peerId: string | null) => void;
+  reels?: Reel[];
+  posts?: Post[];
+  onOpenReel?: (reelId: string) => void;
+  onOpenPost?: (postId: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -44,6 +58,10 @@ export function MessagesAndNotesView({
   onUnblockUser,
   onStartCall,
   onActivePeerChange,
+  reels = [],
+  posts = [],
+  onOpenReel,
+  onOpenPost,
   onToast,
 }: MessagesAndNotesViewProps) {
   const [notes, setNotes] = useState<NoteRow[]>([]);
@@ -62,6 +80,7 @@ export function MessagesAndNotesView({
   const [peerMenuOpen, setPeerMenuOpen] = useState(false);
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [blocking, setBlocking] = useState(false);
+  const [previewVideoModal, setPreviewVideoModal] = useState<ParsedSharedVideoMessage | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const loadInboxAndNotes = async () => {
@@ -400,7 +419,15 @@ export function MessagesAndNotesView({
                       )}
                     </div>
                     <p className="text-xs text-[#9494A3] truncate mt-0.5">
-                      {last ? last.content : p.full_name || 'Tap to message'}
+                      {last
+                        ? (() => {
+                            const parsed = parseSharedVideoMessage(last.content, reels, posts);
+                            if (parsed) {
+                              return parsed.isReel ? '🎬 Shared a reel' : '🎥 Shared a video';
+                            }
+                            return last.content;
+                          })()
+                        : p.full_name || 'Tap to message'}
                     </p>
                   </div>
                 </button>
@@ -526,20 +553,29 @@ export function MessagesAndNotesView({
               ) : (
                 threadMessages.map((m) => {
                   const mine = m.sender_id === currentUserId;
+                  const sharedVideo = parseSharedVideoMessage(m.content, reels, posts);
                   return (
                     <div
                       key={m.id}
                       className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
                     >
-                      <div
-                        className={`max-w-[78%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
-                          mine
-                            ? 'jovix-gradient text-white rounded-br-sm'
-                            : 'bg-[#18181F] text-[#F5F5F7] border border-[#24242E] rounded-bl-sm'
-                        }`}
-                      >
-                        {m.content}
-                      </div>
+                      {sharedVideo ? (
+                        <DmVideoCard
+                          card={sharedVideo}
+                          mine={mine}
+                          onOpen={() => setPreviewVideoModal(sharedVideo)}
+                        />
+                      ) : (
+                        <div
+                          className={`max-w-[78%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
+                            mine
+                              ? 'jovix-gradient text-white rounded-br-sm'
+                              : 'bg-[#18181F] text-[#F5F5F7] border border-[#24242E] rounded-bl-sm'
+                          }`}
+                        >
+                          {m.content}
+                        </div>
+                      )}
                       <span className="text-[10px] text-[#6E6E7F] mt-1 px-1">
                         {timeAgo(m.created_at)}
                       </span>
@@ -698,6 +734,400 @@ export function MessagesAndNotesView({
           </div>
         </div>
       )}
+      {/* Full-Screen Instagram DM-style Video Player Modal */}
+      {previewVideoModal && (
+        <FullScreenDmVideoPlayer
+          card={previewVideoModal}
+          onClose={() => setPreviewVideoModal(null)}
+          onOpenInReels={
+            previewVideoModal.reelId && onOpenReel
+              ? () => {
+                  const id = previewVideoModal.reelId!;
+                  setPreviewVideoModal(null);
+                  onOpenReel(id);
+                }
+              : undefined
+          }
+          onOpenInPost={
+            !previewVideoModal.reelId && previewVideoModal.postId && onOpenPost
+              ? () => {
+                  const id = previewVideoModal.postId!;
+                  setPreviewVideoModal(null);
+                  onOpenPost(id);
+                }
+              : undefined
+          }
+        />
+      )}
+    </div>
+  );
+}
+
+function formatVideoTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '0:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function FullScreenDmVideoPlayer({
+  card,
+  onClose,
+  onOpenInReels,
+  onOpenInPost,
+}: {
+  card: ParsedSharedVideoMessage;
+  onClose: () => void;
+  onOpenInReels?: () => void;
+  onOpenInPost?: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [isSeeking, setIsSeeking] = useState(false);
+  const [flashIcon, setFlashIcon] = useState<'play' | 'pause' | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === ' ') {
+        e.preventDefault();
+        togglePlayPause();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onClose]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    el.muted = false;
+    setIsMuted(false);
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise
+        .then(() => {
+          setIsPlaying(true);
+        })
+        .catch(() => {
+          // Graceful fallback if browser blocks unmuted autoplay
+          el.muted = true;
+          setIsMuted(true);
+          el.play()
+            .then(() => setIsPlaying(true))
+            .catch(() => setIsPlaying(false));
+        });
+    }
+  }, [card.videoUrl]);
+
+  const showTransientIcon = (kind: 'play' | 'pause') => {
+    setFlashIcon(kind);
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlashIcon(null), 550);
+  };
+
+  const togglePlayPause = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.play().catch(() => {});
+      setIsPlaying(true);
+      showTransientIcon('play');
+    } else {
+      el.pause();
+      setIsPlaying(false);
+      showTransientIcon('pause');
+    }
+  };
+
+  const toggleMute = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const el = videoRef.current;
+    const next = !isMuted;
+    setIsMuted(next);
+    if (el) el.muted = next;
+  };
+
+  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const nextTime = Number(e.target.value);
+    setCurrentTime(nextTime);
+    if (videoRef.current) {
+      videoRef.current.currentTime = nextTime;
+    }
+  };
+
+  const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+
+  return (
+    <div className="fixed inset-0 z-[150] bg-black flex flex-col justify-between overflow-hidden select-none">
+      {/* Full-screen video surface — tap anywhere to play/pause */}
+      <video
+        ref={videoRef}
+        src={card.videoUrl}
+        playsInline
+        loop
+        autoPlay
+        muted={isMuted}
+        onClick={togglePlayPause}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onTimeUpdate={(e) => {
+          if (!isSeeking) setCurrentTime(e.currentTarget.currentTime || 0);
+        }}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        className="absolute inset-0 w-full h-full object-contain bg-black cursor-pointer"
+      />
+
+      {/* Top & bottom readability scrims */}
+      <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none" />
+      <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/90 via-black/50 to-transparent pointer-events-none" />
+
+      {/* Top bar: Close (X) on top-left, Sound toggle on top-right */}
+      <div className="relative z-20 flex items-center justify-between px-4 pt-4 pt-safe">
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80 active:scale-95 transition-all cursor-pointer"
+          aria-label="Close video player"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-xs font-semibold text-white/90">
+          <Film className="w-3.5 h-3.5 text-[#EC4899]" />
+          <span>{card.isReel ? 'Reel' : 'Video'}</span>
+        </div>
+
+        <button
+          type="button"
+          onClick={toggleMute}
+          className="w-10 h-10 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80 active:scale-95 transition-all cursor-pointer"
+          aria-label={isMuted ? 'Unmute video' : 'Mute video'}
+        >
+          {isMuted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+        </button>
+      </div>
+
+      {/* Center play/pause indicator */}
+      {(!isPlaying || flashIcon) && (
+        <div
+          onClick={togglePlayPause}
+          className="relative z-10 self-center flex items-center justify-center w-18 h-18 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white cursor-pointer transition-opacity"
+          aria-hidden="true"
+        >
+          {!isPlaying || flashIcon === 'pause' ? (
+            <Play className="w-8 h-8 ml-1 fill-white" />
+          ) : (
+            <Pause className="w-8 h-8" />
+          )}
+        </div>
+      )}
+
+      {/* Bottom area: creator info, caption, and interactive seekbar */}
+      <div className="relative z-20 px-4 pb-6 pb-safe space-y-3.5">
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-2">
+            {card.creatorUsername && (
+              <div className="flex items-center gap-2.5">
+                <Avatar src={card.creatorAvatarUrl} username={card.creatorUsername} size={34} ring />
+                <span className="text-sm font-bold text-white truncate">
+                  @{card.creatorUsername}
+                </span>
+              </div>
+            )}
+            {card.caption && (
+              <p className="text-sm text-white/95 leading-snug line-clamp-3 break-words">
+                {card.caption}
+              </p>
+            )}
+          </div>
+
+          {(onOpenInReels || onOpenInPost) && (
+            <button
+              type="button"
+              onClick={onOpenInReels || onOpenInPost}
+              className="shrink-0 h-8 px-3 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md border border-white/20 text-[11px] font-semibold text-white cursor-pointer"
+            >
+              {onOpenInReels ? 'Open in Reels' : 'View post'}
+            </button>
+          )}
+        </div>
+
+        {/* Progress seekbar */}
+        <div className="space-y-1.5">
+          <div className="relative h-5 flex items-center">
+            <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden pointer-events-none">
+              <div
+                className="h-full jovix-gradient"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={duration || 100}
+              step={0.05}
+              value={Math.min(currentTime, duration || 100)}
+              onChange={handleSeek}
+              onPointerDown={() => setIsSeeking(true)}
+              onPointerUp={() => setIsSeeking(false)}
+              onPointerCancel={() => setIsSeeking(false)}
+              aria-label="Seek video progress"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+            />
+            <div
+              className="w-3.5 h-3.5 rounded-full bg-white shadow-md border border-[#EC4899] pointer-events-none absolute -translate-x-1/2"
+              style={{ left: `${progressPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-medium text-white/75 tabular-nums">
+            <span>{formatVideoTime(currentTime)}</span>
+            <button
+              type="button"
+              onClick={togglePlayPause}
+              className="inline-flex items-center gap-1 text-white/90 hover:text-white cursor-pointer"
+            >
+              {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 fill-white" />}
+              <span>{isPlaying ? 'Pause' : 'Play'}</span>
+            </button>
+            <span>{formatVideoTime(duration)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DmVideoCard({
+  card,
+  mine,
+  onOpen,
+}: {
+  card: ParsedSharedVideoMessage;
+  mine: boolean;
+  onOpen: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(true);
+
+  const togglePlay = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.paused) {
+      el.play().catch(() => {});
+      setPlaying(true);
+    } else {
+      el.pause();
+      setPlaying(false);
+    }
+  };
+
+  const toggleMute = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const el = videoRef.current;
+    const next = !muted;
+    setMuted(next);
+    if (el) el.muted = next;
+  };
+
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
+      className={`group relative w-[214px] sm:w-[238px] aspect-[9/14] rounded-2xl overflow-hidden bg-black border shadow-xl cursor-pointer transition-transform active:scale-[0.985] ${
+        mine ? 'border-[#EC4899]/50 rounded-br-sm' : 'border-[#2E2E3B] rounded-bl-sm'
+      }`}
+      aria-label={
+        card.creatorUsername
+          ? `Open ${card.isReel ? 'reel' : 'video'} by @${card.creatorUsername}`
+          : `Open shared ${card.isReel ? 'reel' : 'video'}`
+      }
+    >
+      <video
+        ref={videoRef}
+        src={card.videoUrl}
+        playsInline
+        loop
+        muted={muted}
+        preload="metadata"
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        className="w-full h-full object-cover bg-[#0B0B10]"
+      />
+
+      {/* Top gradient + creator badge */}
+      <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/80 via-black/35 to-transparent pointer-events-none" />
+      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 min-w-0 px-2 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15">
+          {card.creatorUsername ? (
+            <>
+              <Avatar src={card.creatorAvatarUrl} username={card.creatorUsername} size={18} />
+              <span className="text-[11px] font-semibold text-white truncate">
+                @{card.creatorUsername}
+              </span>
+            </>
+          ) : (
+            <>
+              <Film className="w-3 h-3 text-[#EC4899] shrink-0" />
+              <span className="text-[11px] font-semibold text-white truncate">
+                {card.isReel ? 'Reel' : 'Video'}
+              </span>
+            </>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={toggleMute}
+          className="w-7 h-7 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shrink-0 cursor-pointer hover:bg-black/80"
+          aria-label={muted ? 'Unmute video preview' : 'Mute video preview'}
+        >
+          {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+        </button>
+      </div>
+
+      {/* Center play/pause preview control */}
+      <button
+        type="button"
+        onClick={togglePlay}
+        className={`absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full bg-black/55 backdrop-blur-md border border-white/25 flex items-center justify-center text-white transition-opacity cursor-pointer hover:bg-black/75 ${
+          playing ? 'opacity-0 group-hover:opacity-100' : 'opacity-100'
+        }`}
+        aria-label={playing ? 'Pause preview' : 'Play preview'}
+      >
+        {playing ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5 fill-white" />}
+      </button>
+
+      {/* Bottom gradient + caption + open pill */}
+      <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/90 via-black/45 to-transparent pointer-events-none" />
+      <div className="absolute inset-x-2.5 bottom-2.5 space-y-1.5">
+        {card.caption && (
+          <p className="text-[11px] text-white/95 line-clamp-2 leading-snug font-medium">
+            {card.caption}
+          </p>
+        )}
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-[10px] font-bold text-white">
+          <Film className="w-3 h-3 text-[#EC4899]" />
+          <span>Tap to play</span>
+        </div>
+      </div>
     </div>
   );
 }

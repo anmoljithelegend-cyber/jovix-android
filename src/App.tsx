@@ -20,7 +20,7 @@ import {
   deleteOwnReel,
   deleteOwnStory,
 } from './lib/supabase';
-import { formatError } from './lib/helpers';
+import { formatError, parseSharedVideoMessage } from './lib/helpers';
 import {
   playNotificationChime,
   requestNotificationPermissions,
@@ -460,7 +460,12 @@ export default function App() {
 
           const sender = await resolveProfile(msg.sender_id);
           const senderName = sender?.username || 'New message';
-          const preview = (msg.content || 'Sent you a message').slice(0, 120);
+          const parsedVideo = parseSharedVideoMessage(msg.content || '');
+          const preview = parsedVideo
+            ? parsedVideo.isReel
+              ? 'Sent you a reel'
+              : 'Sent you a video'
+            : (msg.content || 'Sent you a message').slice(0, 120);
 
           if (!viewingSender) {
             playNotificationChime();
@@ -1070,6 +1075,13 @@ export default function App() {
             onUnblockUser={handleUnblockUser}
             onStartCall={handleStartCall}
             onActivePeerChange={handleActivePeerChange}
+            reels={reels}
+            posts={posts}
+            onOpenReel={(reelId) => {
+              setInitialReelId(reelId);
+              setTab('reels');
+            }}
+            onOpenPost={handleOpenPostById}
             onToast={showToast}
           />
         )}
