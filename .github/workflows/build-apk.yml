@@ -1,10 +1,12 @@
-
-name: Build Jovix APK with Real Logo
+name: Build & Auto-Release Jovix v1.2.0 APK
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -30,7 +32,7 @@ jobs:
           npm install --legacy-peer-deps
           npm run build
 
-      - name: Initialize Capacitor 7 Android Project
+      - name: Initialize Capacitor 7 & Native Plugins
         run: |
           cat << 'EOF' > capacitor.config.json
           {
@@ -43,10 +45,9 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Download & Apply Real Jovix Logo to All Android Icon Densities
+      - name: Download & Apply Real Jovix Logo
         run: |
           curl -fL "https://raw.githubusercontent.com/anmoljithelegend-cyber/myzyra-app-store/main/file_00000000823c820b80e8d08d7b2a759e.png" -o jovix-logo.png
-
           cd android/app/src/main/res
           rm -rf mipmap-* drawable/ic_launcher_background.xml drawable-v24/ic_launcher_foreground.xml
           for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
@@ -55,13 +56,13 @@ jobs:
             cp ../../../../../jovix-logo.png "$dir/ic_launcher_round.png"
           done
 
-      - name: Configure Permissions & Permanent Keystore
+      - name: Configure Permissions & Version 1.2.0
         run: |
           cd android
           sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />|' app/src/main/AndroidManifest.xml
-          sed -i 's/versionCode 1/versionCode 2/' app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "1.1.0"/' app/build.gradle
-          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Jovix,O=MyZyra,C=IN" || true
+          sed -i 's/versionCode 1/versionCode 3/' app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "1.2.0"/' app/build.gradle
+          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 
       - name: Accept SDK Licenses & Build APK
         working-directory: android
@@ -69,9 +70,14 @@ jobs:
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../Jovix-latest.apk
 
-      - name: Upload Jovix v1.1.0 APK
-        uses: actions/upload-artifact@v4
+      - name: Auto-Publish APK directly to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Jovix-v1.0.0-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          tag_name: latest
+          name: Jovix Latest Release
+          files: Jovix-latest.apk
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
