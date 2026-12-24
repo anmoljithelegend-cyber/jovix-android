@@ -189,10 +189,26 @@
   letter-spacing: 0.04em;
 }
 
+@keyframes marqueeScroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-audio-marquee {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: marqueeScroll 9s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-heart-pop,
   .animate-spin-slow,
-  .animate-slide-up {
+  .animate-slide-up,
+  .animate-audio-marquee {
     animation: none !important;
   }
 }

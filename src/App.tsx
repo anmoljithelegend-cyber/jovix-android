@@ -72,6 +72,8 @@ import { ShareSheet } from './components/ShareSheet';
 import { PostDetailModal } from './components/PostDetailModal';
 import { AndroidProjectHub } from './components/AndroidProjectHub';
 import { CallOverlay } from './components/CallOverlay';
+import { AudioPageModal } from './components/AudioPageModal';
+import type { MusicClipSelection } from './components/MusicClipPicker';
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
@@ -114,6 +116,11 @@ export default function App() {
     mediaType?: 'image' | 'video';
   } | null>(null);
   const [detailPost, setDetailPost] = useState<Post | null>(null);
+  const [audioPageTarget, setAudioPageTarget] = useState<{
+    audioName: string;
+    audioUrl?: string | null;
+  } | null>(null);
+  const [preloadedMusic, setPreloadedMusic] = useState<MusicClipSelection | null>(null);
 
   // Real-time Calling & Alert Banner state
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
@@ -477,7 +484,6 @@ export default function App() {
               username: senderName,
               onClick: () => {
                 setDmPeerId(msg.sender_id);
-                setUnreadMessages(0);
                 setTab('messages');
               },
             });
@@ -852,7 +858,6 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (item.id === 'profile') setViewedProfileId(currentUserId);
-                  if (item.id === 'messages') setUnreadMessages(0);
                   setTab(item.id);
                 }}
                 className={`w-full h-11 px-3 rounded-xl flex items-center justify-between text-sm transition-colors cursor-pointer ${
@@ -946,10 +951,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setUnreadMessages(0);
-                  setTab('messages');
-                }}
+                onClick={() => setTab('messages')}
                 className="relative w-10 h-10 rounded-full flex items-center justify-center text-[#F5F5F7] cursor-pointer"
                 aria-label="Direct messages"
               >
@@ -994,6 +996,9 @@ export default function App() {
               setInitialReelId(reelId);
               setTab('reels');
             }}
+            onOpenAudio={(audioName, audioUrl) =>
+              setAudioPageTarget({ audioName, audioUrl })
+            }
             onPostMutated={(postId, patch) =>
               setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
             }
@@ -1026,6 +1031,8 @@ export default function App() {
           <CreateStudioView
             currentUserId={currentUserId}
             initialMode={createMode}
+            initialMusic={preloadedMusic}
+            onClearInitialMusic={() => setPreloadedMusic(null)}
             onOpenStoryEditor={() => setStoryEditorOpen(true)}
             onPublished={async (mode) => {
               await fetchAllData();
@@ -1054,6 +1061,9 @@ export default function App() {
               setShareTarget({ title, text, url, reshareItem, mediaType })
             }
             onOpenProfile={openProfile}
+            onOpenAudio={(audioName, audioUrl) =>
+              setAudioPageTarget({ audioName, audioUrl })
+            }
             onReelMutated={(reelId, patch) =>
               setReels((prev) => prev.map((r) => (r.id === reelId ? { ...r, ...patch } : r)))
             }
@@ -1075,6 +1085,7 @@ export default function App() {
             onUnblockUser={handleUnblockUser}
             onStartCall={handleStartCall}
             onActivePeerChange={handleActivePeerChange}
+            onUnreadCountChange={setUnreadMessages}
             reels={reels}
             posts={posts}
             onOpenReel={(reelId) => {
@@ -1341,6 +1352,27 @@ export default function App() {
             setShareTarget({ title, text, url, reshareItem, mediaType })
           }
           onOpenProfile={openProfile}
+        />
+      )}
+
+      {/* Instagram-style Audio / Music Page Modal */}
+      {audioPageTarget && (
+        <AudioPageModal
+          audioName={audioPageTarget.audioName}
+          audioUrl={audioPageTarget.audioUrl}
+          allReels={reels}
+          onClose={() => setAudioPageTarget(null)}
+          onUseAudio={(selection) => {
+            setPreloadedMusic(selection);
+            setCreateMode('reel');
+            setAudioPageTarget(null);
+            setTab('create');
+          }}
+          onOpenReel={(reelId) => {
+            setAudioPageTarget(null);
+            setInitialReelId(reelId);
+            setTab('reels');
+          }}
         />
       )}
 

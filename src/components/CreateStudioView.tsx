@@ -26,6 +26,8 @@ import {
 interface CreateStudioViewProps {
   currentUserId: string;
   initialMode?: 'post' | 'reel' | 'story';
+  initialMusic?: MusicClipSelection | null;
+  onClearInitialMusic?: () => void;
   onPublished: (mode: 'post' | 'reel' | 'story') => void;
   onOpenStoryEditor?: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
@@ -36,6 +38,8 @@ const STICKER_PRESETS = ['Mood', 'On repeat', 'New drop', 'Golden hour', 'Weeken
 export function CreateStudioView({
   currentUserId,
   initialMode = 'post',
+  initialMusic,
+  onClearInitialMusic,
   onPublished,
   onOpenStoryEditor,
   onToast,
@@ -69,6 +73,13 @@ export function CreateStudioView({
     }
     setMode(initialMode);
   }, [initialMode, onOpenStoryEditor]);
+
+  useEffect(() => {
+    if (!initialMusic) return;
+    setMode('reel');
+    setMusicClip(initialMusic);
+    onClearInitialMusic?.();
+  }, [initialMusic, onClearInitialMusic]);
 
   useEffect(() => {
     return () => {

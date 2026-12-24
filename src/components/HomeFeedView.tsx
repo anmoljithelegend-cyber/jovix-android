@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Heart,
   MessageCircle,
@@ -46,6 +46,7 @@ interface HomeFeedViewProps {
   ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
   onOpenReel: (reelId: string) => void;
+  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
   onPostMutated: (postId: string, patch: Partial<Post>) => void;
   onReelMutated: (reelId: string, patch: Partial<Reel>) => void;
   onDeletePost: (post: Post) => Promise<void>;
@@ -66,6 +67,7 @@ export function HomeFeedView({
   onOpenShare,
   onOpenProfile,
   onOpenReel,
+  onOpenAudio,
   onPostMutated,
   onReelMutated,
   onDeletePost,
@@ -73,7 +75,91 @@ export function HomeFeedView({
   onToast,
 }: HomeFeedViewProps) {
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const [isFeedMuted, setIsFeedMuted] = useState(true);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const visibilityMapRef = useRef<Map<string, number>>(new Map());
+  const observedElsRef = useRef<Map<string, HTMLElement>>(new Map());
+
+  const recomputeActiveVideo = useCallback(() => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      setActiveVideoId(null);
+      return;
+    }
+    let bestId: string | null = null;
+    let bestRatio = 0;
+    visibilityMapRef.current.forEach((ratio, id) => {
+      if (ratio >= 0.65 && ratio > bestRatio) {
+        bestRatio = ratio;
+        bestId = id;
+      }
+    });
+    setActiveVideoId(bestId);
+  }, []);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const id = entry.target.getAttribute('data-feed-video-id');
+          if (!id) continue;
+          visibilityMapRef.current.set(id, entry.intersectionRatio);
+        }
+        recomputeActiveVideo();
+      },
+      { threshold: [0, 0.25, 0.5, 0.65, 0.85, 1.0] }
+    );
+    observerRef.current = observer;
+    observedElsRef.current.forEach((el) => observer.observe(el));
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        setActiveVideoId(null);
+        if (audioRef.current) {
+          audioRef.current.pause();
+          setActiveAudioId(null);
+        }
+      } else {
+        recomputeActiveVideo();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      observer.disconnect();
+      observerRef.current = null;
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+    };
+  }, [recomputeActiveVideo]);
+
+  const registerVideoCard = useCallback((itemId: string, el: HTMLElement | null) => {
+    const prev = observedElsRef.current.get(itemId);
+    if (prev && prev !== el) {
+      observerRef.current?.unobserve(prev);
+      observedElsRef.current.delete(itemId);
+      visibilityMapRef.current.delete(itemId);
+    }
+    if (el) {
+      observedElsRef.current.set(itemId, el);
+      observerRef.current?.observe(el);
+    } else if (prev) {
+      observerRef.current?.unobserve(prev);
+      observedElsRef.current.delete(itemId);
+      visibilityMapRef.current.delete(itemId);
+    }
+  }, []);
+
+  // Ensure background track audio stops whenever a feed video becomes active
+  useEffect(() => {
+    if (activeVideoId && audioRef.current) {
+      audioRef.current.pause();
+      setActiveAudioId(null);
+    }
+  }, [activeVideoId]);
 
   const feedItems: HomeFeedItem[] = useMemo(() => {
     const combined: HomeFeedItem[] = [
@@ -98,6 +184,7 @@ export function HomeFeedView({
       audio.pause();
       setActiveAudioId(null);
     } else {
+      setIsFeedMuted(true);
       audio.src = src;
       audio.play().catch(() => {});
       setActiveAudioId(itemId);
@@ -217,9 +304,18 @@ export function HomeFeedView({
             item.kind === 'post' ? (
               <FeedPostCard
                 key={item.id}
+                itemId={item.id}
                 post={item.data}
                 currentUserId={currentUserId}
                 isAudioPlaying={activeAudioId === item.id}
+                isActiveVideo={activeVideoId === item.id}
+                isFeedMuted={isFeedMuted}
+                registerVideoCard={registerVideoCard}
+                onToggleFeedMute={() => {
+                  const next = !isFeedMuted;
+                  setIsFeedMuted(next);
+                  if (!next) setActiveVideoId(item.id);
+                }}
                 onToggleAudio={() =>
                   toggleMusic(item.id, item.data.music_name, item.data.music_url)
                 }
@@ -254,13 +350,23 @@ export function HomeFeedView({
             ) : (
               <FeedReelCard
                 key={item.id}
+                itemId={item.id}
                 reel={item.data}
                 currentUserId={currentUserId}
                 isAudioPlaying={activeAudioId === item.id}
+                isActiveVideo={activeVideoId === item.id}
+                isFeedMuted={isFeedMuted}
+                registerVideoCard={registerVideoCard}
+                onToggleFeedMute={() => {
+                  const next = !isFeedMuted;
+                  setIsFeedMuted(next);
+                  if (!next) setActiveVideoId(item.id);
+                }}
                 onToggleAudio={() =>
                   toggleMusic(item.id, item.data.audio_name, item.data.music_url)
                 }
                 onOpenReel={() => onOpenReel(item.data.id)}
+                onOpenAudio={onOpenAudio}
                 onOpenComments={() => onOpenComments(item.data.id, item.data.user_id, 'reel')}
                 onOpenShare={() => {
                   const isPublic = !item.data.profile?.is_private;
@@ -298,11 +404,17 @@ export function HomeFeedView({
 }
 
 function FeedReelCard({
+  itemId,
   reel,
   currentUserId,
   isAudioPlaying,
+  isActiveVideo,
+  isFeedMuted,
+  registerVideoCard,
+  onToggleFeedMute,
   onToggleAudio,
   onOpenReel,
+  onOpenAudio,
   onOpenComments,
   onOpenShare,
   onOpenProfile,
@@ -310,11 +422,17 @@ function FeedReelCard({
   onDelete,
   onToast,
 }: {
+  itemId: string;
   reel: Reel;
   currentUserId: string;
   isAudioPlaying: boolean;
+  isActiveVideo: boolean;
+  isFeedMuted: boolean;
+  registerVideoCard: (itemId: string, el: HTMLElement | null) => void;
+  onToggleFeedMute: () => void;
   onToggleAudio: () => void;
   onOpenReel: () => void;
+  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
   onOpenComments: () => void;
   onOpenShare: () => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
@@ -322,7 +440,8 @@ function FeedReelCard({
   onDelete: () => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
-  const [videoMuted, setVideoMuted] = useState(true);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaContainerRef = useRef<HTMLDivElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -333,6 +452,33 @@ function FeedReelCard({
   const saved = Boolean(reel.is_saved);
   const likesCount = reel.likes_count || 0;
   const commentsCount = reel.comments_count || 0;
+
+  useEffect(() => {
+    registerVideoCard(itemId, mediaContainerRef.current);
+    return () => registerVideoCard(itemId, null);
+  }, [itemId, registerVideoCard]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (isActiveVideo) {
+      v.muted = isFeedMuted;
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+      v.muted = true;
+    }
+  }, [isActiveVideo, isFeedMuted]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    return () => {
+      if (v) {
+        v.pause();
+        v.muted = true;
+      }
+    };
+  }, []);
 
   const setLikeState = async (nextLiked: boolean) => {
     if (nextLiked === liked) return;
@@ -482,16 +628,19 @@ function FeedReelCard({
 
       {/* Inline Reel Preview — tap to open full-screen Reels player */}
       <div
+        ref={mediaContainerRef}
+        data-feed-video-id={itemId}
         onClick={onOpenReel}
         className="relative w-full aspect-[4/5] sm:aspect-[4/5] bg-[#07070A] overflow-hidden cursor-pointer select-none group"
       >
         {videoSrc ? (
           <video
+            ref={videoRef}
             src={videoSrc}
             playsInline
             loop
-            autoPlay
-            muted={videoMuted}
+            preload="metadata"
+            muted={isFeedMuted || !isActiveVideo}
             className={`w-full h-full object-cover ${filterClass}`}
           />
         ) : (
@@ -506,25 +655,35 @@ function FeedReelCard({
           <span>Reel</span>
         </div>
 
-        {/* Bottom Audio Pill */}
-        {reel.audio_name && (
-          <div className="absolute bottom-3 left-3 max-w-[72%] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white text-[11px] font-medium">
-            <Music className="w-3 h-3 text-[#FACC15] shrink-0" />
-            <span className="truncate">{reel.audio_name}</span>
-          </div>
-        )}
-
-        {/* Mute / Unmute */}
+        {/* Bottom Audio Pill — opens Audio Page */}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            setVideoMuted((m) => !m);
+            onOpenAudio?.(reel.audio_name || 'Original audio', reel.music_url);
+          }}
+          className="absolute bottom-3 left-3 max-w-[72%] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/80 backdrop-blur-md border border-white/15 text-white text-[11px] font-medium cursor-pointer"
+          aria-label={`Open audio page for ${reel.audio_name || 'Original audio'}`}
+        >
+          <Music className="w-3 h-3 text-[#FACC15] shrink-0" />
+          <span className="truncate">{reel.audio_name || 'Original audio'}</span>
+        </button>
+
+        {/* Exclusive Feed Mute / Unmute */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFeedMute();
           }}
           className="absolute bottom-3 right-3 w-9 h-9 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center text-white cursor-pointer"
-          aria-label={videoMuted ? 'Unmute reel preview' : 'Mute reel preview'}
+          aria-label={isFeedMuted ? 'Unmute feed video' : 'Mute feed video'}
         >
-          {videoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          {isFeedMuted || !isActiveVideo ? (
+            <VolumeX className="w-4 h-4" />
+          ) : (
+            <Volume2 className="w-4 h-4" />
+          )}
         </button>
       </div>
 
@@ -667,9 +826,14 @@ function FeedReelCard({
 }
 
 function FeedPostCard({
+  itemId,
   post,
   currentUserId,
   isAudioPlaying,
+  isActiveVideo,
+  isFeedMuted,
+  registerVideoCard,
+  onToggleFeedMute,
   onToggleAudio,
   onOpenComments,
   onOpenShare,
@@ -678,9 +842,14 @@ function FeedPostCard({
   onDelete,
   onToast,
 }: {
+  itemId: string;
   post: Post;
   currentUserId: string;
   isAudioPlaying: boolean;
+  isActiveVideo: boolean;
+  isFeedMuted: boolean;
+  registerVideoCard: (itemId: string, el: HTMLElement | null) => void;
+  onToggleFeedMute: () => void;
   onToggleAudio: () => void;
   onOpenComments: () => void;
   onOpenShare: () => void;
@@ -690,11 +859,12 @@ function FeedPostCard({
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }) {
   const [heartBurst, setHeartBurst] = useState(false);
-  const [videoMuted, setVideoMuted] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const lastTapRef = useRef<number>(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaContainerRef = useRef<HTMLDivElement | null>(null);
   const isOwn = post.user_id === currentUserId;
 
   const mediaSrc = safeMediaUrl(post.media_url);
@@ -703,6 +873,35 @@ function FeedPostCard({
   const saved = Boolean(post.is_saved);
   const likesCount = post.likes_count || 0;
   const commentsCount = post.comments_count || 0;
+
+  useEffect(() => {
+    if (post.media_type !== 'video') return;
+    registerVideoCard(itemId, mediaContainerRef.current);
+    return () => registerVideoCard(itemId, null);
+  }, [itemId, post.media_type, registerVideoCard]);
+
+  useEffect(() => {
+    if (post.media_type !== 'video') return;
+    const v = videoRef.current;
+    if (!v) return;
+    if (isActiveVideo) {
+      v.muted = isFeedMuted;
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+      v.muted = true;
+    }
+  }, [isActiveVideo, isFeedMuted, post.media_type]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    return () => {
+      if (v) {
+        v.pause();
+        v.muted = true;
+      }
+    };
+  }, []);
 
   const setLikeState = async (nextLiked: boolean) => {
     if (nextLiked === liked) return;
@@ -870,29 +1069,36 @@ function FeedPostCard({
 
       {/* Media viewport */}
       <div
+        ref={post.media_type === 'video' ? mediaContainerRef : undefined}
+        data-feed-video-id={post.media_type === 'video' ? itemId : undefined}
         className="relative w-full aspect-[4/5] sm:aspect-square bg-[#07070A] overflow-hidden cursor-pointer select-none"
         onClick={handleMediaTap}
       >
         {mediaSrc && post.media_type === 'video' ? (
           <>
             <video
+              ref={videoRef}
               src={mediaSrc}
               playsInline
               loop
-              autoPlay
-              muted={videoMuted}
+              preload="metadata"
+              muted={isFeedMuted || !isActiveVideo}
               className={`w-full h-full object-cover ${filterClass}`}
             />
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setVideoMuted((m) => !m);
+                onToggleFeedMute();
               }}
               className="absolute bottom-3 right-3 w-9 h-9 rounded-full bg-black/55 backdrop-blur-sm flex items-center justify-center text-white cursor-pointer"
-              aria-label={videoMuted ? 'Unmute video' : 'Mute video'}
+              aria-label={isFeedMuted ? 'Unmute video' : 'Mute video'}
             >
-              {videoMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              {isFeedMuted || !isActiveVideo ? (
+                <VolumeX className="w-4 h-4" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
             </button>
           </>
         ) : mediaSrc ? (

@@ -451,7 +451,7 @@ export function StoryViewer({
         )}
 
         {/* Top header + progress bars */}
-        <div className="relative z-20 px-3.5 pt-3.5 pt-safe">
+        <div className="absolute top-0 inset-x-0 z-30 px-3.5 pt-[calc(14px+env(safe-area-inset-top))] pb-4 bg-gradient-to-b from-black/75 via-black/35 to-transparent">
           <div className="flex gap-1 mb-3">
             {currentGroup.stories.map((s, idx) => (
               <div key={s.id} className="h-[2.5px] flex-1 bg-white/30 rounded-full overflow-hidden">
@@ -481,25 +481,8 @@ export function StoryViewer({
                   >
                     {owner.username}
                   </button>
-                  <span className="text-xs text-white/70">{timeAgo(currentStory.created_at)}</span>
+                  <span className="text-xs text-white/70 shrink-0">{timeAgo(currentStory.created_at)}</span>
                 </div>
-                {((currentStory.music_name && musicMode === 'sticker') ||
-                  (currentStory.location && !layout?.location)) && (
-                  <div className="flex items-center gap-2 text-[11px] text-white/85 truncate">
-                    {currentStory.music_name && musicMode === 'sticker' && (
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <Music className="w-3 h-3 shrink-0" />
-                        {currentStory.music_name}
-                      </span>
-                    )}
-                    {currentStory.location && !layout?.location && (
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <MapPin className="w-3 h-3 shrink-0" />
-                        {currentStory.location}
-                      </span>
-                    )}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -800,7 +783,7 @@ export function StoryViewer({
 
         {/* Bottom action bar: Quick reply + Like + Comment + Share */}
         <div
-          className="relative z-20 px-3.5 pb-4 pt-2 pb-safe flex items-center gap-2"
+          className="absolute bottom-0 inset-x-0 z-30 px-3.5 pb-[calc(16px+env(safe-area-inset-bottom))] pt-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center gap-2"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <form onSubmit={sendQuickReply} className="flex-1 flex items-center gap-2">

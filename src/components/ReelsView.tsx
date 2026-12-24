@@ -34,6 +34,7 @@ interface ReelsViewProps {
     mediaType?: 'image' | 'video'
   ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
+  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
   onReelMutated: (reelId: string, patch: Partial<Reel>) => void;
   onDeleteReel: (reel: Reel) => Promise<void>;
   onToggleFollow: (targetUserId: string, targetIsPrivate: boolean) => void;
@@ -51,6 +52,7 @@ export function ReelsView({
   onOpenComments,
   onOpenShare,
   onOpenProfile,
+  onOpenAudio,
   onReelMutated,
   onDeleteReel,
   onToggleFollow,
@@ -153,6 +155,7 @@ export function ReelsView({
             );
           }}
           onOpenProfile={onOpenProfile}
+          onOpenAudio={onOpenAudio}
           onReelMutated={onReelMutated}
           onDelete={() => onDeleteReel(reel)}
           onToggleFollow={() =>
@@ -175,6 +178,7 @@ function ReelSlide({
   onOpenComments,
   onOpenShare,
   onOpenProfile,
+  onOpenAudio,
   onReelMutated,
   onDelete,
   onToggleFollow,
@@ -189,6 +193,7 @@ function ReelSlide({
   onOpenComments: () => void;
   onOpenShare: () => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
+  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
   onReelMutated: (reelId: string, patch: Partial<Reel>) => void;
   onDelete: () => Promise<void>;
   onToggleFollow: () => void;
@@ -411,16 +416,23 @@ function ReelSlide({
             <Bookmark className={`w-5 h-5 ${saved ? 'fill-white text-white' : 'text-white'}`} />
           </button>
 
-          {/* Rotating audio disc */}
-          <div
-            className={`w-10 h-10 rounded-full jovix-gradient p-[2.5px] ${
+          {/* Rotating audio disc — opens Audio Page */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAudio?.(reel.audio_name || 'Original audio', reel.music_url);
+            }}
+            className={`w-10 h-10 rounded-full jovix-gradient p-[2.5px] cursor-pointer transition-transform active:scale-95 ${
               active ? 'animate-spin-slow' : ''
             }`}
+            aria-label={`Open audio ${reel.audio_name || 'Original audio'}`}
+            title={`View audio: ${reel.audio_name || 'Original audio'}`}
           >
             <div className="w-full h-full rounded-full bg-[#0A0A0E] flex items-center justify-center">
               <Music className="w-4 h-4 text-white" />
             </div>
-          </div>
+          </button>
         </div>
 
         {/* Bottom left creator info & caption */}
@@ -469,12 +481,29 @@ function ReelSlide({
             </p>
           )}
 
-          {reel.audio_name && (
-            <div className="inline-flex items-center gap-1.5 text-xs text-white/85 truncate max-w-full">
-              <Music className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{reel.audio_name}</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAudio?.(reel.audio_name || 'Original audio', reel.music_url);
+            }}
+            className="inline-flex items-center gap-1.5 text-xs text-white/90 hover:text-white max-w-full px-2.5 py-1 rounded-full bg-black/40 backdrop-blur-sm border border-white/15 cursor-pointer overflow-hidden"
+            aria-label={`Open audio page for ${reel.audio_name || 'Original audio'}`}
+          >
+            <Music className="w-3.5 h-3.5 shrink-0 text-[#FACC15]" />
+            <div className="overflow-hidden max-w-[190px]">
+              {(reel.audio_name || 'Original audio').length > 22 ? (
+                <div className="flex items-center whitespace-nowrap animate-audio-marquee">
+                  <span className="pr-8">{reel.audio_name || 'Original audio'}</span>
+                  <span className="pr-8" aria-hidden="true">
+                    {reel.audio_name || 'Original audio'}
+                  </span>
+                </div>
+              ) : (
+                <span className="truncate block">{reel.audio_name || 'Original audio'}</span>
+              )}
             </div>
-          )}
+          </button>
         </div>
       </div>
 

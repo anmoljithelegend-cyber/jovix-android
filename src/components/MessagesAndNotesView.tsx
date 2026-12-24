@@ -25,6 +25,7 @@ import {
   parseSharedVideoMessage,
   type ParsedSharedVideoMessage,
 } from '../lib/helpers';
+import { searchItunesSongs, type ItunesTrack } from '../lib/itunesMusic';
 import type { CallType } from '../lib/webrtcCall';
 import type { MessageRow, NoteRow, Post, Profile, Reel } from '../types/database';
 import { Avatar, EmptyState } from './JovixPrimitives';
@@ -40,6 +41,7 @@ interface MessagesAndNotesViewProps {
   onUnblockUser: (targetUserId: string) => Promise<void>;
   onStartCall: (peer: Profile, callType: CallType) => void;
   onActivePeerChange?: (peerId: string | null) => void;
+  onUnreadCountChange?: (count: number) => void;
   reels?: Reel[];
   posts?: Post[];
   onOpenReel?: (reelId: string) => void;
@@ -58,6 +60,7 @@ export function MessagesAndNotesView({
   onUnblockUser,
   onStartCall,
   onActivePeerChange,
+  onUnreadCountChange,
   reels = [],
   posts = [],
   onOpenReel,
@@ -68,6 +71,12 @@ export function MessagesAndNotesView({
   const [showNoteEditor, setShowNoteEditor] = useState(false);
   const [noteContent, setNoteContent] = useState('');
   const [noteMusic, setNoteMusic] = useState('');
+  const [noteMusicArtwork, setNoteMusicArtwork] = useState<string | null>(null);
+  const [noteMusicQuery, setNoteMusicQuery] = useState('');
+  const [noteMusicResults, setNoteMusicResults] = useState<ItunesTrack[]>([]);
+  const [noteMusicLoading, setNoteMusicLoading] = useState(false);
+  const [notePreviewTrackId, setNotePreviewTrackId] = useState<string | null>(null);
+  const notePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
   const [savingNote, setSavingNote] = useState(false);
 
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -163,16 +172,90 @@ export function MessagesAndNotesView({
     };
   }, [activePeer?.id, onActivePeerChange]);
 
-  // Mark messages from active peer as read
+  // Mark messages from active peer as read (optimistically in local state too)
   useEffect(() => {
     if (!activePeer) return;
     const unreadIds = messages
       .filter((m) => m.sender_id === activePeer.id && m.receiver_id === currentUserId && !m.is_read)
       .map((m) => m.id);
     if (unreadIds.length > 0) {
+      const idSet = new Set(unreadIds);
+      setMessages((prev) =>
+        prev.map((m) => (idSet.has(m.id) ? { ...m, is_read: true } : m))
+      );
       supabase.from('messages').update({ is_read: true }).in('id', unreadIds).then(() => {});
     }
   }, [activePeer, messages, currentUserId]);
+
+  // Report live total unread DM count back to parent shell
+  useEffect(() => {
+    if (loading || !onUnreadCountChange) return;
+    const unreadTotal = messages.filter(
+      (m) =>
+        m.receiver_id === currentUserId &&
+        !m.is_read &&
+        !blockedByMeIds.has(m.sender_id) &&
+        !blockedMeIds.has(m.sender_id)
+    ).length;
+    onUnreadCountChange(unreadTotal);
+  }, [messages, currentUserId, loading, blockedByMeIds, blockedMeIds, onUnreadCountChange]);
+
+  const stopNotePreview = () => {
+    if (notePreviewAudioRef.current) {
+      notePreviewAudioRef.current.pause();
+      notePreviewAudioRef.current.currentTime = 0;
+    }
+    setNotePreviewTrackId(null);
+  };
+
+  useEffect(() => {
+    if (!showNoteEditor) {
+      stopNotePreview();
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setNoteMusicLoading(true);
+      try {
+        const query = noteMusicQuery.trim() || 'arijit singh bollywood';
+        const results = await searchItunesSongs(query, 12, controller.signal);
+        if (!controller.signal.aborted) {
+          setNoteMusicResults(results);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setNoteMusicResults([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) setNoteMusicLoading(false);
+      }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [showNoteEditor, noteMusicQuery]);
+
+  useEffect(() => {
+    return () => {
+      if (notePreviewAudioRef.current) {
+        notePreviewAudioRef.current.pause();
+      }
+    };
+  }, []);
+
+  const toggleNotePreview = (track: ItunesTrack) => {
+    const audio = notePreviewAudioRef.current;
+    if (!audio || !track.previewUrl) return;
+    if (notePreviewTrackId === track.id) {
+      audio.pause();
+      setNotePreviewTrackId(null);
+    } else {
+      audio.src = track.previewUrl;
+      audio.play().catch(() => {});
+      setNotePreviewTrackId(track.id);
+    }
+  };
 
   const handleSaveNote = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -197,8 +280,11 @@ export function MessagesAndNotesView({
         { ...(data as NoteRow), profile: currentProfile || undefined },
         ...prev.filter((n) => n.user_id !== currentUserId),
       ]);
+      stopNotePreview();
       setNoteContent('');
       setNoteMusic('');
+      setNoteMusicArtwork(null);
+      setNoteMusicQuery('');
       setShowNoteEditor(false);
       onToast('Note shared for 24 hours');
     } catch (err) {
@@ -304,6 +390,11 @@ export function MessagesAndNotesView({
     return conv[conv.length - 1];
   };
 
+  const getUnreadCount = (peerId: string): number =>
+    messages.filter(
+      (m) => m.sender_id === peerId && m.receiver_id === currentUserId && !m.is_read
+    ).length;
+
   return (
     <div className="max-w-5xl mx-auto lg:h-[100dvh] lg:flex lg:border-x lg:border-[#1D1D26]">
       {/* Left Sidebar: Notes Tray + Conversation List */}
@@ -396,6 +487,8 @@ export function MessagesAndNotesView({
           ) : (
             filteredProfiles.map((p) => {
               const last = getLastMessage(p.id);
+              const unreadCount = getUnreadCount(p.id);
+              const isUnread = unreadCount > 0;
               const isSelected = activePeer?.id === p.id;
               return (
                 <button
@@ -403,32 +496,63 @@ export function MessagesAndNotesView({
                   type="button"
                   onClick={() => setActivePeer(p)}
                   className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
-                    isSelected ? 'bg-[#18181F]' : 'hover:bg-[#111117]'
+                    isSelected
+                      ? 'bg-[#18181F]'
+                      : isUnread
+                      ? 'bg-[#12121A] hover:bg-[#171722]'
+                      : 'hover:bg-[#111117]'
                   }`}
                 >
-                  <Avatar src={p.avatar_url} username={p.username} size={46} />
+                  <div className="relative shrink-0">
+                    <Avatar src={p.avatar_url} username={p.username} size={46} />
+                    {isUnread && (
+                      <span
+                        className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full jovix-gradient border-2 border-[#050507]"
+                        aria-label="Unread messages"
+                      />
+                    )}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-[#F5F5F7] truncate">
+                      <span
+                        className={`text-sm truncate ${
+                          isUnread ? 'font-extrabold text-white' : 'font-semibold text-[#F5F5F7]'
+                        }`}
+                      >
                         {p.username}
                       </span>
                       {last && (
-                        <span className="text-[11px] text-[#6E6E7F] shrink-0">
+                        <span
+                          className={`text-[11px] shrink-0 ${
+                            isUnread ? 'text-[#EC4899] font-semibold' : 'text-[#6E6E7F]'
+                          }`}
+                        >
                           {timeAgo(last.created_at)}
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-[#9494A3] truncate mt-0.5">
-                      {last
-                        ? (() => {
-                            const parsed = parseSharedVideoMessage(last.content, reels, posts);
-                            if (parsed) {
-                              return parsed.isReel ? '🎬 Shared a reel' : '🎥 Shared a video';
-                            }
-                            return last.content;
-                          })()
-                        : p.full_name || 'Tap to message'}
-                    </p>
+                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                      <p
+                        className={`text-xs truncate ${
+                          isUnread ? 'font-semibold text-white' : 'text-[#9494A3]'
+                        }`}
+                      >
+                        {last
+                          ? (() => {
+                              const parsed = parseSharedVideoMessage(last.content, reels, posts);
+                              if (parsed) {
+                                return parsed.isReel ? 'Shared a reel' : 'Shared a video';
+                              }
+                              return last.content;
+                            })()
+                          : p.full_name || 'Tap to message'}
+                      </p>
+                      {isUnread && (
+                        <span className="min-w-[20px] h-5 px-1.5 rounded-full jovix-gradient text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -642,50 +766,178 @@ export function MessagesAndNotesView({
         )}
       </div>
 
-      {/* Leave a Note Modal */}
+      {/* Leave a Note Modal with live searchable iTunes music preview */}
+      <audio
+        ref={notePreviewAudioRef}
+        onEnded={() => setNotePreviewTrackId(null)}
+        className="hidden"
+      />
       {showNoteEditor && (
         <div
-          className="fixed inset-0 z-[105] bg-black/70 backdrop-blur-sm flex items-center justify-center px-4"
-          onClick={() => setShowNoteEditor(false)}
+          className="fixed inset-0 z-[105] bg-black/75 backdrop-blur-sm flex items-center justify-center px-4 py-6"
+          onClick={() => {
+            stopNotePreview();
+            setShowNoteEditor(false);
+          }}
         >
           <form
             onSubmit={handleSaveNote}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-[#0F0F13] border border-[#24242E] rounded-2xl p-5 space-y-4 animate-slide-up"
+            className="w-full max-w-sm bg-[#0F0F13] border border-[#24242E] rounded-2xl p-5 space-y-3.5 animate-slide-up max-h-[90dvh] flex flex-col"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between shrink-0">
               <h3 className="text-sm font-semibold text-[#F5F5F7]">Leave a 24-hour note</h3>
               <button
                 type="button"
-                onClick={() => setShowNoteEditor(false)}
+                onClick={() => {
+                  stopNotePreview();
+                  setShowNoteEditor(false);
+                }}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-[#9494A3] hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <input
-              type="text"
-              maxLength={60}
-              value={noteContent}
-              onChange={(e) => setNoteContent(e.target.value)}
-              placeholder="Share a quick thought..."
-              autoFocus
-              className="w-full h-11 px-3.5 rounded-xl bg-[#18181F] border border-[#262632] text-sm text-[#F5F5F7] placeholder:text-[#656575] focus:outline-none focus:border-[#EC4899]"
-            />
-            <div className="relative">
-              <Music className="w-4 h-4 text-[#EC4899] absolute left-3 top-1/2 -translate-y-1/2" />
+
+            <div className="relative shrink-0">
               <input
                 type="text"
-                value={noteMusic}
-                onChange={(e) => setNoteMusic(e.target.value)}
-                placeholder="Song playing (optional)"
+                maxLength={60}
+                value={noteContent}
+                onChange={(e) => setNoteContent(e.target.value)}
+                placeholder="Share a quick thought..."
+                autoFocus
+                className="w-full h-11 pl-3.5 pr-12 rounded-xl bg-[#18181F] border border-[#262632] text-sm text-[#F5F5F7] placeholder:text-[#656575] focus:outline-none focus:border-[#EC4899]"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-medium text-[#6E6E7F] tabular-nums">
+                {noteContent.length}/60
+              </span>
+            </div>
+
+            {/* Selected track chip */}
+            {noteMusic && (
+              <div className="flex items-center gap-2.5 p-2 rounded-xl bg-[#181822] border border-[#EC4899]/40 shrink-0">
+                {noteMusicArtwork ? (
+                  <img
+                    src={noteMusicArtwork}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-lg jovix-gradient flex items-center justify-center text-white shrink-0">
+                    <Music className="w-4 h-4" />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-white truncate">{noteMusic}</p>
+                  <p className="text-[10px] text-[#EC4899]">Attached to note</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopNotePreview();
+                    setNoteMusic('');
+                    setNoteMusicArtwork(null);
+                  }}
+                  className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-[#9494A3] hover:text-white cursor-pointer"
+                  aria-label="Remove note music"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Music Search Input */}
+            <div className="relative shrink-0">
+              <Search className="w-3.5 h-3.5 text-[#9494A3] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={noteMusicQuery}
+                onChange={(e) => setNoteMusicQuery(e.target.value)}
+                placeholder="Search a song for your note..."
                 className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#18181F] border border-[#262632] text-xs text-[#F5F5F7] placeholder:text-[#656575] focus:outline-none focus:border-[#EC4899]"
               />
             </div>
+
+            {/* Searchable iTunes tracks with inline Play/Pause preview */}
+            <div className="flex-1 min-h-[120px] max-h-[210px] overflow-y-auto space-y-1 pr-0.5">
+              {noteMusicLoading ? (
+                <div className="flex items-center justify-center py-8 gap-2 text-xs text-[#9494A3]">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#EC4899]" />
+                  <span>Searching music...</span>
+                </div>
+              ) : noteMusicResults.length === 0 ? (
+                <p className="text-xs text-[#6E6E7F] text-center py-6">
+                  No songs found. Try another search.
+                </p>
+              ) : (
+                noteMusicResults.map((track) => {
+                  const fullLabel = `${track.title} - ${track.artist}`;
+                  const selected = noteMusic === fullLabel;
+                  const previewing = notePreviewTrackId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      onClick={() => {
+                        setNoteMusic(fullLabel);
+                        setNoteMusicArtwork(track.artworkUrl || null);
+                      }}
+                      className={`flex items-center gap-2.5 p-2 rounded-xl cursor-pointer transition-colors ${
+                        selected
+                          ? 'bg-[#22162A] border border-[#EC4899]/50'
+                          : 'hover:bg-[#18181F] border border-transparent'
+                      }`}
+                    >
+                      {track.artworkUrl ? (
+                        <img
+                          src={track.artworkUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-9 h-9 rounded-lg object-cover shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-[#24242E] flex items-center justify-center shrink-0">
+                          <Music className="w-4 h-4 text-[#EC4899]" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-[#F5F5F7] truncate">
+                          {track.title}
+                        </p>
+                        <p className="text-[11px] text-[#9494A3] truncate">{track.artist}</p>
+                      </div>
+                      {track.previewUrl && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleNotePreview(track);
+                          }}
+                          className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                            previewing
+                              ? 'jovix-gradient text-white'
+                              : 'bg-[#23232E] text-white/85 hover:bg-[#2F2F3D]'
+                          }`}
+                          aria-label={previewing ? 'Pause preview' : 'Play preview'}
+                        >
+                          {previewing ? (
+                            <Pause className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 ml-0.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={!noteContent.trim() || savingNote}
-              className="w-full h-11 rounded-xl jovix-gradient text-white text-sm font-semibold disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+              className="w-full h-11 rounded-xl jovix-gradient text-white text-sm font-semibold disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2 shrink-0"
             >
               {savingNote ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Share note'}
             </button>
