@@ -46,7 +46,12 @@ interface HomeFeedViewProps {
   ) => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
   onOpenReel: (reelId: string) => void;
-  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
+  onOpenAudio?: (
+    audioName: string,
+    audioUrl?: string | null,
+    meta?: { sourceReelId?: string | null; musicId?: string | null }
+  ) => void;
+  isStoryViewerOpen?: boolean;
   onPostMutated: (postId: string, patch: Partial<Post>) => void;
   onReelMutated: (reelId: string, patch: Partial<Reel>) => void;
   onDeletePost: (post: Post) => Promise<void>;
@@ -68,6 +73,7 @@ export function HomeFeedView({
   onOpenProfile,
   onOpenReel,
   onOpenAudio,
+  isStoryViewerOpen = false,
   onPostMutated,
   onReelMutated,
   onDeletePost,
@@ -77,13 +83,38 @@ export function HomeFeedView({
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [isFeedMuted, setIsFeedMuted] = useState(true);
+  const feedRootRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const visibilityMapRef = useRef<Map<string, number>>(new Map());
   const observedElsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const isStoryViewerOpenRef = useRef(isStoryViewerOpen);
+
+  useEffect(() => {
+    isStoryViewerOpenRef.current = isStoryViewerOpen;
+  }, [isStoryViewerOpen]);
+
+  const pauseAllFeedMedia = useCallback(() => {
+    setActiveVideoId(null);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      setActiveAudioId(null);
+    }
+    const root = feedRootRef.current;
+    if (root) {
+      root.querySelectorAll('video').forEach((v) => {
+        try {
+          v.pause();
+          v.muted = true;
+        } catch {
+          // Ignore pause errors
+        }
+      });
+    }
+  }, []);
 
   const recomputeActiveVideo = useCallback(() => {
-    if (typeof document !== 'undefined' && document.hidden) {
+    if (isStoryViewerOpenRef.current || (typeof document !== 'undefined' && document.hidden)) {
       setActiveVideoId(null);
       return;
     }
@@ -97,6 +128,14 @@ export function HomeFeedView({
     });
     setActiveVideoId(bestId);
   }, []);
+
+  useEffect(() => {
+    if (isStoryViewerOpen) {
+      pauseAllFeedMedia();
+    } else {
+      recomputeActiveVideo();
+    }
+  }, [isStoryViewerOpen, pauseAllFeedMedia, recomputeActiveVideo]);
 
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -192,7 +231,7 @@ export function HomeFeedView({
   };
 
   return (
-    <div className="w-full max-w-[630px] mx-auto pb-24 lg:pb-10">
+    <div ref={feedRootRef} className="w-full max-w-[630px] mx-auto pb-8 lg:pb-10">
       <audio ref={audioRef} loop onEnded={() => setActiveAudioId(null)} />
 
       {/* Stories Tray */}
@@ -308,10 +347,11 @@ export function HomeFeedView({
                 post={item.data}
                 currentUserId={currentUserId}
                 isAudioPlaying={activeAudioId === item.id}
-                isActiveVideo={activeVideoId === item.id}
+                isActiveVideo={!isStoryViewerOpen && activeVideoId === item.id}
                 isFeedMuted={isFeedMuted}
                 registerVideoCard={registerVideoCard}
                 onToggleFeedMute={() => {
+                  if (isStoryViewerOpen) return;
                   const next = !isFeedMuted;
                   setIsFeedMuted(next);
                   if (!next) setActiveVideoId(item.id);
@@ -354,10 +394,11 @@ export function HomeFeedView({
                 reel={item.data}
                 currentUserId={currentUserId}
                 isAudioPlaying={activeAudioId === item.id}
-                isActiveVideo={activeVideoId === item.id}
+                isActiveVideo={!isStoryViewerOpen && activeVideoId === item.id}
                 isFeedMuted={isFeedMuted}
                 registerVideoCard={registerVideoCard}
                 onToggleFeedMute={() => {
+                  if (isStoryViewerOpen) return;
                   const next = !isFeedMuted;
                   setIsFeedMuted(next);
                   if (!next) setActiveVideoId(item.id);
@@ -432,7 +473,11 @@ function FeedReelCard({
   onToggleFeedMute: () => void;
   onToggleAudio: () => void;
   onOpenReel: () => void;
-  onOpenAudio?: (audioName: string, audioUrl?: string | null) => void;
+  onOpenAudio?: (
+    audioName: string,
+    audioUrl?: string | null,
+    meta?: { sourceReelId?: string | null; musicId?: string | null }
+  ) => void;
   onOpenComments: () => void;
   onOpenShare: () => void;
   onOpenProfile: (usernameOrId: string, byUsername?: boolean) => void;
@@ -660,13 +705,19 @@ function FeedReelCard({
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onOpenAudio?.(reel.audio_name || 'Original audio', reel.music_url);
+            onOpenAudio?.(
+              (reel.music_title || reel.song_name || reel.audio_name || 'Original audio').trim(),
+              reel.audio_url || reel.music_url,
+              { sourceReelId: reel.id, musicId: reel.music_id }
+            );
           }}
           className="absolute bottom-3 left-3 max-w-[72%] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/80 backdrop-blur-md border border-white/15 text-white text-[11px] font-medium cursor-pointer"
-          aria-label={`Open audio page for ${reel.audio_name || 'Original audio'}`}
+          aria-label={`Open audio page for ${reel.music_title || reel.song_name || reel.audio_name || 'Original audio'}`}
         >
           <Music className="w-3 h-3 text-[#FACC15] shrink-0" />
-          <span className="truncate">{reel.audio_name || 'Original audio'}</span>
+          <span className="truncate">
+            {reel.music_title || reel.song_name || reel.audio_name || 'Original audio'}
+          </span>
         </button>
 
         {/* Exclusive Feed Mute / Unmute */}

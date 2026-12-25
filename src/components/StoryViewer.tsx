@@ -783,7 +783,7 @@ export function StoryViewer({
 
         {/* Bottom action bar: Quick reply + Like + Comment + Share */}
         <div
-          className="absolute bottom-0 inset-x-0 z-30 px-3.5 pb-[calc(16px+env(safe-area-inset-bottom))] pt-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center gap-2"
+          className="absolute bottom-0 inset-x-0 z-30 px-3.5 pb-[max(12px,env(safe-area-inset-bottom))] pt-6 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center gap-2"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <form onSubmit={sendQuickReply} className="flex-1 flex items-center gap-2">

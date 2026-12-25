@@ -17,6 +17,9 @@ import {
   Pause,
   Volume2,
   VolumeX,
+  ChevronUp,
+  ChevronDown,
+  Heart,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
@@ -25,10 +28,23 @@ import {
   parseSharedVideoMessage,
   type ParsedSharedVideoMessage,
 } from '../lib/helpers';
+import {
+  getChatKey,
+  getThemeById,
+  formatThemeSystemMessage,
+  parseThemeSystemMessage,
+  parseSharedImageUrl,
+  loadMutedChatKeys,
+  saveMutedChatKeys,
+  loadChatThemeCache,
+  saveChatThemeCache,
+  type ChatThemeId,
+} from '../lib/chatThemes';
 import { searchItunesSongs, type ItunesTrack } from '../lib/itunesMusic';
 import type { CallType } from '../lib/webrtcCall';
 import type { MessageRow, NoteRow, Post, Profile, Reel } from '../types/database';
 import { Avatar, EmptyState } from './JovixPrimitives';
+import { ChatDetailsModal } from './ChatDetailsModal';
 
 interface MessagesAndNotesViewProps {
   currentUserId: string;
@@ -46,6 +62,7 @@ interface MessagesAndNotesViewProps {
   posts?: Post[];
   onOpenReel?: (reelId: string) => void;
   onOpenPost?: (postId: string) => void;
+  onOpenProfile?: (userId: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }
 
@@ -65,6 +82,7 @@ export function MessagesAndNotesView({
   posts = [],
   onOpenReel,
   onOpenPost,
+  onOpenProfile,
   onToast,
 }: MessagesAndNotesViewProps) {
   const [notes, setNotes] = useState<NoteRow[]>([]);
@@ -90,7 +108,18 @@ export function MessagesAndNotesView({
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
   const [blocking, setBlocking] = useState(false);
   const [previewVideoModal, setPreviewVideoModal] = useState<ParsedSharedVideoMessage | null>(null);
+  const [chatDetailsOpen, setChatDetailsOpen] = useState(false);
+  const [chatThemeId, setChatThemeId] = useState<ChatThemeId>('default_dark');
+  const [mutedChatKeys, setMutedChatKeys] = useState<Set<string>>(() => loadMutedChatKeys());
+  const [inChatSearchOpen, setInChatSearchOpen] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const messageElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const endRef = useRef<HTMLDivElement | null>(null);
+
+  const activeChatKey = activePeer ? getChatKey(currentUserId, activePeer.id) : null;
+  const activeTheme = getThemeById(chatThemeId);
+  const isActiveChatMuted = activeChatKey ? mutedChatKeys.has(activeChatKey) : false;
 
   const loadInboxAndNotes = async () => {
     setLoading(true);
@@ -167,10 +196,129 @@ export function MessagesAndNotesView({
 
   useEffect(() => {
     onActivePeerChange?.(activePeer?.id || null);
+    setInChatSearchOpen(false);
+    setInChatSearchQuery('');
+    setActiveMatchIdx(0);
+    setChatDetailsOpen(false);
     return () => {
       onActivePeerChange?.(null);
     };
   }, [activePeer?.id, onActivePeerChange]);
+
+  // Load & subscribe to real-time synced DM theme via Supabase `chat_settings`
+  useEffect(() => {
+    if (!activeChatKey) {
+      setChatThemeId('default_dark');
+      return;
+    }
+    let cancelled = false;
+    const cached = loadChatThemeCache(activeChatKey);
+    setChatThemeId(cached || 'default_dark');
+
+    supabase
+      .from('chat_settings')
+      .select('theme_id')
+      .eq('chat_key', activeChatKey)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled || error || !data?.theme_id) return;
+        const resolved = getThemeById(data.theme_id).id;
+        setChatThemeId(resolved);
+        saveChatThemeCache(activeChatKey, resolved);
+      });
+
+    const themeChannel = supabase
+      .channel(`chat-settings-${activeChatKey}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'chat_settings',
+          filter: `chat_key=eq.${activeChatKey}`,
+        },
+        (payload) => {
+          const row = payload.new as { theme_id?: string } | undefined;
+          if (!row?.theme_id) return;
+          const resolved = getThemeById(row.theme_id).id;
+          setChatThemeId(resolved);
+          saveChatThemeCache(activeChatKey, resolved);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      supabase.removeChannel(themeChannel);
+    };
+  }, [activeChatKey]);
+
+  const handleToggleMuteChat = () => {
+    if (!activeChatKey) return;
+    setMutedChatKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(activeChatKey)) {
+        next.delete(activeChatKey);
+        onToast('Notifications unmuted for this chat');
+      } else {
+        next.add(activeChatKey);
+        onToast('Conversation muted');
+      }
+      saveMutedChatKeys(next);
+      return next;
+    });
+  };
+
+  const handleSelectTheme = async (themeId: ChatThemeId) => {
+    if (!activePeer || !activeChatKey) return;
+    const nextTheme = getThemeById(themeId);
+    setChatThemeId(nextTheme.id);
+    saveChatThemeCache(activeChatKey, nextTheme.id);
+
+    try {
+      const { error } = await supabase
+        .from('chat_settings')
+        .upsert(
+          {
+            chat_key: activeChatKey,
+            theme_id: nextTheme.id,
+          },
+          { onConflict: 'chat_key' }
+        );
+      if (error) throw error;
+    } catch (err) {
+      onToast(
+        `Applied locally (${formatError(err)})`,
+        'info'
+      );
+    }
+
+    if (!blockedByMeIds.has(activePeer.id) && !blockedMeIds.has(activePeer.id)) {
+      const sysContent = formatThemeSystemMessage(nextTheme);
+      try {
+        const { data: sysMsg } = await supabase
+          .from('messages')
+          .insert({
+            sender_id: currentUserId,
+            receiver_id: activePeer.id,
+            content: sysContent,
+            is_read: false,
+          })
+          .select('*')
+          .single();
+        if (sysMsg) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === (sysMsg as MessageRow).id)
+              ? prev
+              : [...prev, sysMsg as MessageRow]
+          );
+        }
+      } catch {
+        // Non-fatal if system event insert fails
+      }
+    }
+    onToast(`Theme changed to ${nextTheme.name}`);
+  };
 
   // Mark messages from active peer as read (optimistically in local state too)
   useEffect(() => {
@@ -395,11 +543,30 @@ export function MessagesAndNotesView({
       (m) => m.sender_id === peerId && m.receiver_id === currentUserId && !m.is_read
     ).length;
 
+  const matchedMessageIds =
+    inChatSearchOpen && inChatSearchQuery.trim()
+      ? threadMessages
+          .filter((m) => {
+            if (parseThemeSystemMessage(m.content)) return false;
+            return m.content.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase());
+          })
+          .map((m) => m.id)
+      : [];
+
+  const jumpToMatch = (idx: number) => {
+    if (matchedMessageIds.length === 0) return;
+    const wrapped = (idx + matchedMessageIds.length) % matchedMessageIds.length;
+    setActiveMatchIdx(wrapped);
+    const id = matchedMessageIds[wrapped];
+    const el = messageElsRef.current.get(id);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
   return (
-    <div className="max-w-5xl mx-auto lg:h-[100dvh] lg:flex lg:border-x lg:border-[#1D1D26]">
+    <div className="max-w-5xl mx-auto w-full flex-1 min-h-0 flex lg:border-x lg:border-[#1D1D26] overflow-hidden">
       {/* Left Sidebar: Notes Tray + Conversation List */}
       <div
-        className={`w-full lg:w-[340px] lg:border-r lg:border-[#1D1D26] flex flex-col bg-[#050507] ${
+        className={`w-full h-full lg:w-[340px] lg:border-r lg:border-[#1D1D26] flex flex-col bg-[#050507] min-h-0 ${
           activePeer ? 'hidden lg:flex' : 'flex'
         }`}
       >
@@ -539,6 +706,10 @@ export function MessagesAndNotesView({
                       >
                         {last
                           ? (() => {
+                              const themeEvt = parseThemeSystemMessage(last.content);
+                              if (themeEvt) {
+                                return `Changed the theme to ${themeEvt.themeName}`;
+                              }
                               const parsed = parseSharedVideoMessage(last.content, reels, posts);
                               if (parsed) {
                                 return parsed.isReel ? 'Shared a reel' : 'Shared a video';
@@ -561,36 +732,101 @@ export function MessagesAndNotesView({
         </div>
       </div>
 
-      {/* Right Pane: Live 1-on-1 Chat Thread */}
+      {/* Right Pane: Live 1-on-1 Chat Thread with real-time synced theme */}
       <div
-        className={`flex-1 flex flex-col bg-[#050507] h-[calc(100dvh-108px)] lg:h-full ${
+        className={`relative flex-1 flex flex-col h-full min-h-0 overflow-hidden ${
           activePeer ? 'flex' : 'hidden lg:flex'
         }`}
+        style={{ background: activePeer ? activeTheme.wallpaperBackground : '#050507' }}
       >
         {activePeer ? (
           <>
-            <div className="px-4 py-3 border-b border-[#1D1D26] flex items-center justify-between gap-3 relative">
-              <div className="flex items-center gap-3 min-w-0">
+            {/* Ambient wallpaper pattern overlay (hearts / neon grid / subtle stars) */}
+            {activeTheme.wallpaperPattern === 'hearts' && (
+              <div className="absolute inset-0 pointer-events-none overflow-hidden z-0" aria-hidden="true">
+                {[
+                  { left: '10%', top: '16%', size: 22, delay: '0s' },
+                  { left: '78%', top: '22%', size: 18, delay: '1.2s' },
+                  { left: '22%', top: '48%', size: 16, delay: '2.4s' },
+                  { left: '84%', top: '58%', size: 24, delay: '0.8s' },
+                  { left: '14%', top: '76%', size: 20, delay: '1.9s' },
+                  { left: '62%', top: '82%', size: 15, delay: '3.1s' },
+                  { left: '48%', top: '32%', size: 14, delay: '2.7s' },
+                ].map((h, i) => (
+                  <Heart
+                    key={i}
+                    style={{
+                      left: h.left,
+                      top: h.top,
+                      width: h.size,
+                      height: h.size,
+                      animationDelay: h.delay,
+                    }}
+                    className="absolute fill-[#FB7185] text-[#FB7185] animate-float-heart"
+                  />
+                ))}
+              </div>
+            )}
+            {activeTheme.wallpaperPattern === 'grid' && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 pointer-events-none z-0 opacity-25"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(rgba(139,92,246,0.22) 1px, transparent 1px), linear-gradient(90deg, rgba(6,182,212,0.20) 1px, transparent 1px)',
+                  backgroundSize: '36px 36px',
+                }}
+              />
+            )}
+            {activeTheme.wallpaperPattern === 'stars' && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 pointer-events-none z-0 opacity-35"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(rgba(251,191,36,0.5) 1px, transparent 1px), radial-gradient(rgba(245,158,11,0.3) 1px, transparent 1px)',
+                  backgroundSize: '42px 42px',
+                  backgroundPosition: '0 0, 21px 21px',
+                }}
+              />
+            )}
+
+            {/* Chat Top Header — avatar & name clickable to open ChatDetailsModal */}
+            <div
+              className="relative z-20 shrink-0 px-4 py-3 border-b backdrop-blur-md flex items-center justify-between gap-3"
+              style={{
+                backgroundColor: activeTheme.headerBackground,
+                borderColor: activeTheme.borderColor,
+              }}
+            >
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => {
                     setActivePeer(null);
                     setPeerMenuOpen(false);
                   }}
-                  className="lg:hidden w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] cursor-pointer shrink-0"
+                  className="lg:hidden w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-white/10 cursor-pointer shrink-0"
                   aria-label="Back to inbox"
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
-                <Avatar src={activePeer.avatar_url} username={activePeer.username} size={38} />
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#F5F5F7] truncate">
-                    {activePeer.username}
-                  </p>
-                  {activePeer.full_name && (
-                    <p className="text-xs text-[#9494A3] truncate">{activePeer.full_name}</p>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setChatDetailsOpen(true)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-xl py-0.5 pr-2 hover:bg-white/5 transition-colors cursor-pointer"
+                  aria-label={`Open chat details for ${activePeer.username}`}
+                >
+                  <Avatar src={activePeer.avatar_url} username={activePeer.username} size={38} />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">
+                      {activePeer.username}
+                    </p>
+                    <p className="text-[11px] truncate" style={{ color: activeTheme.accentColor }}>
+                      {activePeer.full_name || 'Tap for chat details'}
+                    </p>
+                  </div>
+                </button>
               </div>
 
               <div className="flex items-center gap-1 shrink-0 relative">
@@ -599,7 +835,7 @@ export function MessagesAndNotesView({
                     <button
                       type="button"
                       onClick={() => onStartCall(activePeer, 'audio')}
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] hover:text-[#FF6B2B] transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-white/10 transition-colors cursor-pointer"
                       aria-label={`Audio call ${activePeer.username}`}
                       title="Audio call"
                     >
@@ -608,7 +844,7 @@ export function MessagesAndNotesView({
                     <button
                       type="button"
                       onClick={() => onStartCall(activePeer, 'video')}
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] hover:text-[#EC4899] transition-colors cursor-pointer"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-white/10 transition-colors cursor-pointer"
                       aria-label={`Video call ${activePeer.username}`}
                       title="Video call"
                     >
@@ -619,7 +855,7 @@ export function MessagesAndNotesView({
                 <button
                   type="button"
                   onClick={() => setPeerMenuOpen((v) => !v)}
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-[#18181F] cursor-pointer"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-[#F5F5F7] hover:bg-white/10 cursor-pointer"
                   aria-label="Conversation options"
                 >
                   <MoreVertical className="w-5 h-5" />
@@ -632,6 +868,17 @@ export function MessagesAndNotesView({
                       onClick={() => setPeerMenuOpen(false)}
                     />
                     <div className="absolute right-0 top-11 z-30 w-44 bg-[#14141B] border border-[#2C2C38] rounded-xl shadow-2xl overflow-hidden py-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPeerMenuOpen(false);
+                          setChatDetailsOpen(true);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-[#F5F5F7] hover:bg-[#1F1F2B] flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <Search className="w-4 h-4 text-[#9494A3]" />
+                        <span>Chat details</span>
+                      </button>
                       {activePeerBlockedByMe ? (
                         <button
                           type="button"
@@ -663,24 +910,114 @@ export function MessagesAndNotesView({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-2.5">
+            {/* In-chat message search bar (opened from ChatDetailsModal) */}
+            {inChatSearchOpen && (
+              <div
+                className="relative z-20 shrink-0 px-3 py-2 border-b flex items-center gap-2 backdrop-blur-md"
+                style={{
+                  backgroundColor: activeTheme.headerBackground,
+                  borderColor: activeTheme.borderColor,
+                }}
+              >
+                <Search className="w-4 h-4 text-[#9494A3] shrink-0" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={inChatSearchQuery}
+                  onChange={(e) => {
+                    setInChatSearchQuery(e.target.value);
+                    setActiveMatchIdx(0);
+                  }}
+                  placeholder="Search in conversation..."
+                  className="flex-1 bg-transparent text-sm text-white placeholder:text-[#9494A3] focus:outline-none"
+                />
+                {inChatSearchQuery.trim() && (
+                  <span className="text-[11px] text-[#9494A3] tabular-nums shrink-0">
+                    {matchedMessageIds.length > 0
+                      ? `${activeMatchIdx + 1}/${matchedMessageIds.length}`
+                      : '0'}
+                  </span>
+                )}
+                {matchedMessageIds.length > 1 && (
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => jumpToMatch(activeMatchIdx - 1)}
+                      className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-white cursor-pointer"
+                      aria-label="Previous match"
+                    >
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => jumpToMatch(activeMatchIdx + 1)}
+                      className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-white cursor-pointer"
+                      aria-label="Next match"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInChatSearchOpen(false);
+                    setInChatSearchQuery('');
+                  }}
+                  className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-[#9494A3] hover:text-white cursor-pointer shrink-0"
+                  aria-label="Close search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Message Thread */}
+            <div className="relative z-10 flex-1 overflow-y-auto px-4 py-4 space-y-2.5 min-h-0">
               {threadMessages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center py-10">
                   <Avatar src={activePeer.avatar_url} username={activePeer.username} size={64} />
-                  <p className="text-sm font-semibold text-[#F5F5F7] mt-3">
+                  <p className="text-sm font-semibold text-white mt-3">
                     {activePeer.full_name || activePeer.username}
                   </p>
-                  <p className="text-xs text-[#9494A3] mt-1">
+                  <p className="text-xs text-[#A5A5B4] mt-1">
                     Send a message to start your conversation.
                   </p>
                 </div>
               ) : (
                 threadMessages.map((m) => {
                   const mine = m.sender_id === currentUserId;
+                  const themeEvent = parseThemeSystemMessage(m.content);
+                  if (themeEvent) {
+                    return (
+                      <div key={m.id} className="flex justify-center py-1.5">
+                        <span
+                          className="px-3.5 py-1 rounded-full text-[11px] font-medium backdrop-blur-sm border border-white/10"
+                          style={{
+                            backgroundColor: activeTheme.systemPillBackground,
+                            color: activeTheme.systemTextColor,
+                          }}
+                        >
+                          {mine
+                            ? `You changed the theme to ${themeEvent.themeName}`
+                            : `@${activePeer.username} changed the theme to ${themeEvent.themeName}`}
+                        </span>
+                      </div>
+                    );
+                  }
+
                   const sharedVideo = parseSharedVideoMessage(m.content, reels, posts);
+                  const sharedImage = !sharedVideo ? parseSharedImageUrl(m.content) : null;
+                  const isSearchMatch = matchedMessageIds.includes(m.id);
+                  const isFocusedMatch = matchedMessageIds[activeMatchIdx] === m.id;
+
                   return (
                     <div
                       key={m.id}
+                      ref={(el) => {
+                        if (el) messageElsRef.current.set(m.id, el);
+                        else messageElsRef.current.delete(m.id);
+                      }}
                       className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
                     >
                       {sharedVideo ? (
@@ -689,18 +1026,47 @@ export function MessagesAndNotesView({
                           mine={mine}
                           onOpen={() => setPreviewVideoModal(sharedVideo)}
                         />
+                      ) : sharedImage ? (
+                        <div
+                          className={`max-w-[72%] rounded-2xl overflow-hidden border shadow-lg ${
+                            mine ? 'rounded-br-sm border-white/20' : 'rounded-bl-sm border-white/15'
+                          } ${isFocusedMatch ? 'ring-2 ring-[#FACC15]' : ''}`}
+                        >
+                          <img
+                            src={sharedImage}
+                            alt="Shared in chat"
+                            referrerPolicy="no-referrer"
+                            className="w-full max-h-[260px] object-cover"
+                          />
+                        </div>
                       ) : (
                         <div
-                          className={`max-w-[78%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words ${
+                          style={
                             mine
-                              ? 'jovix-gradient text-white rounded-br-sm'
-                              : 'bg-[#18181F] text-[#F5F5F7] border border-[#24242E] rounded-bl-sm'
+                              ? {
+                                  background: activeTheme.senderBubbleBackground,
+                                  color: activeTheme.senderTextColor,
+                                }
+                              : {
+                                  backgroundColor: activeTheme.receiverBubbleBackground,
+                                  borderColor: activeTheme.receiverBorderColor,
+                                  color: activeTheme.receiverTextColor,
+                                }
+                          }
+                          className={`max-w-[78%] px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words shadow-sm ${
+                            mine ? 'rounded-br-sm' : 'border rounded-bl-sm'
+                          } ${
+                            isFocusedMatch
+                              ? 'ring-2 ring-[#FACC15]'
+                              : isSearchMatch
+                              ? 'ring-1 ring-white/50'
+                              : ''
                           }`}
                         >
                           {m.content}
                         </div>
                       )}
-                      <span className="text-[10px] text-[#6E6E7F] mt-1 px-1">
+                      <span className="text-[10px] text-white/45 mt-1 px-1">
                         {timeAgo(m.created_at)}
                       </span>
                     </div>
@@ -711,7 +1077,13 @@ export function MessagesAndNotesView({
             </div>
 
             {activePeerBlockedByMe ? (
-              <div className="px-4 py-4 border-t border-[#1D1D26] bg-[#0B0B10] flex flex-col items-center justify-center gap-2.5 text-center pb-safe">
+              <div
+                className="relative z-20 shrink-0 px-4 py-4 pb-[max(12px,env(safe-area-inset-bottom))] border-t flex flex-col items-center justify-center gap-2.5 text-center backdrop-blur-md"
+                style={{
+                  backgroundColor: activeTheme.inputBarBackground,
+                  borderColor: activeTheme.borderColor,
+                }}
+              >
                 <p className="text-sm font-medium text-[#E4E4EC]">
                   You blocked this account
                 </p>
@@ -727,7 +1099,13 @@ export function MessagesAndNotesView({
                 </button>
               </div>
             ) : activePeerBlockedMe ? (
-              <div className="px-4 py-4 border-t border-[#1D1D26] bg-[#0B0B10] text-center pb-safe">
+              <div
+                className="relative z-20 shrink-0 px-4 py-4 pb-[max(12px,env(safe-area-inset-bottom))] border-t text-center backdrop-blur-md"
+                style={{
+                  backgroundColor: activeTheme.inputBarBackground,
+                  borderColor: activeTheme.borderColor,
+                }}
+              >
                 <p className="text-xs font-medium text-[#9494A3]">
                   You can&apos;t message this account.
                 </p>
@@ -735,19 +1113,27 @@ export function MessagesAndNotesView({
             ) : (
               <form
                 onSubmit={sendMessage}
-                className="px-4 py-3 border-t border-[#1D1D26] flex items-center gap-2.5 pb-safe"
+                className="relative z-20 shrink-0 px-4 pt-3 pb-[max(12px,env(safe-area-inset-bottom))] border-t flex items-center gap-2.5 backdrop-blur-md"
+                style={{
+                  backgroundColor: activeTheme.inputBarBackground,
+                  borderColor: activeTheme.borderColor,
+                }}
               >
                 <input
                   type="text"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder="Message..."
-                  className="flex-1 h-11 px-4 rounded-full bg-[#14141B] border border-[#262632] text-sm text-[#F5F5F7] placeholder:text-[#656575] focus:outline-none focus:border-[#EC4899]"
+                  className="flex-1 h-11 px-4 rounded-full bg-white/10 border border-white/15 text-sm text-white placeholder:text-white/50 focus:outline-none focus:border-white/40"
                 />
                 <button
                   type="submit"
                   disabled={!draft.trim() || sending}
-                  className="w-11 h-11 rounded-full jovix-gradient text-white flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0"
+                  style={{
+                    background: activeTheme.sendButtonBackground,
+                    color: activeTheme.sendButtonTextColor,
+                  }}
+                  className="w-11 h-11 rounded-full flex items-center justify-center disabled:opacity-40 cursor-pointer shrink-0 shadow-md"
                   aria-label="Send message"
                 >
                   {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
@@ -986,6 +1372,30 @@ export function MessagesAndNotesView({
           </div>
         </div>
       )}
+      {/* Instagram-style Chat Details & Theme Picker Modal */}
+      {chatDetailsOpen && activePeer && (
+        <ChatDetailsModal
+          peer={activePeer}
+          messages={threadMessages}
+          reels={reels}
+          posts={posts}
+          currentTheme={activeTheme}
+          isMuted={isActiveChatMuted}
+          isBlockedByMe={activePeerBlockedByMe}
+          isBlockedMe={activePeerBlockedMe}
+          onClose={() => setChatDetailsOpen(false)}
+          onOpenProfile={(peerId) => {
+            onOpenProfile?.(peerId);
+          }}
+          onStartSearch={() => setInChatSearchOpen(true)}
+          onToggleMute={handleToggleMuteChat}
+          onSelectTheme={handleSelectTheme}
+          onOpenVideo={(card) => setPreviewVideoModal(card)}
+          onRequestBlock={() => setBlockConfirmOpen(true)}
+          onUnblock={() => onUnblockUser(activePeer.id)}
+        />
+      )}
+
       {/* Full-Screen Instagram DM-style Video Player Modal */}
       {previewVideoModal && (
         <FullScreenDmVideoPlayer

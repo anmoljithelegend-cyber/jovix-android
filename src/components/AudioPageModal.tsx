@@ -9,16 +9,27 @@ import {
   Sparkles,
   Loader2,
 } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 import { formatCount, safeMediaUrl } from '../lib/helpers';
 import { searchItunesSongs } from '../lib/itunesMusic';
-import type { Reel } from '../types/database';
+import type { Profile, Reel } from '../types/database';
 import type { MusicClipSelection } from './MusicClipPicker';
+
+export interface AudioPageTarget {
+  audioName: string;
+  audioUrl?: string | null;
+  musicId?: string | null;
+  sourceReelId?: string | null;
+}
 
 interface AudioPageModalProps {
   audioName: string;
   audioUrl?: string | null;
+  musicId?: string | null;
+  sourceReelId?: string | null;
   artworkUrl?: string | null;
   allReels: Reel[];
+  blockedUserIds?: Set<string>;
   onClose: () => void;
   onUseAudio: (selection: MusicClipSelection) => void;
   onOpenReel: (reelId: string) => void;
@@ -36,47 +47,215 @@ function parseAudioLabel(raw: string): { title: string; artist: string } {
   return { title: clean, artist: 'Original audio' };
 }
 
-function normalizeAudioKey(raw?: string | null): string {
+function normalizeAudioText(raw?: string | null): string {
   return (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function normalizeAudioUrl(raw?: string | null): string {
+  return (raw || '').trim().split('?')[0].toLowerCase();
+}
+
+function isGenericOriginalAudio(raw?: string | null): boolean {
+  const norm = normalizeAudioText(raw);
+  return !norm || norm === 'original audio' || norm === 'original sound';
+}
+
+function extractReelAudioFields(reel: Reel): {
+  rawTitle: string;
+  rawUrl: string;
+  titleNorm: string;
+  urlNorm: string;
+  musicIdNorm: string;
+} {
+  const rawTitle = (reel.music_title || reel.song_name || reel.audio_name || '').trim();
+  const rawUrl = (reel.audio_url || reel.music_url || '').trim();
+  const rawId = reel.music_id ? String(reel.music_id).trim() : '';
+  return {
+    rawTitle,
+    rawUrl,
+    titleNorm: normalizeAudioText(rawTitle),
+    urlNorm: normalizeAudioUrl(rawUrl),
+    musicIdNorm: normalizeAudioText(rawId),
+  };
+}
+
+function doesReelMatchAudio(
+  reel: Reel,
+  target: {
+    musicIdNorm: string;
+    urlNorm: string;
+    titleNorm: string;
+    sourceReelId?: string | null;
+  }
+): boolean {
+  const fields = extractReelAudioFields(reel);
+
+  // 1. Strict music_id match if selected track has a music_id
+  if (target.musicIdNorm) {
+    return Boolean(fields.musicIdNorm && fields.musicIdNorm === target.musicIdNorm);
+  }
+
+  // 2. Strict normalized audio_url / music_url match if selected track has a URL
+  if (target.urlNorm) {
+    if (fields.urlNorm) {
+      return fields.urlNorm === target.urlNorm;
+    }
+    if (!isGenericOriginalAudio(target.titleNorm) && fields.titleNorm) {
+      return fields.titleNorm === target.titleNorm;
+    }
+    return false;
+  }
+
+  // 3. Strict normalized exact song/music title match for non-generic tracks
+  if (!isGenericOriginalAudio(target.titleNorm)) {
+    return Boolean(fields.titleNorm && fields.titleNorm === target.titleNorm);
+  }
+
+  // 4. Generic "Original audio" with no URL and no music_id: show ONLY that exact reel
+  if (target.sourceReelId) {
+    return reel.id === target.sourceReelId;
+  }
+
+  return false;
 }
 
 export function AudioPageModal({
   audioName,
   audioUrl,
+  musicId,
+  sourceReelId,
   artworkUrl,
   allReels,
+  blockedUserIds,
   onClose,
   onUseAudio,
   onOpenReel,
 }: AudioPageModalProps) {
-  const { title, artist } = useMemo(() => parseAudioLabel(audioName), [audioName]);
+  const exactAudioName = (audioName || 'Original audio').trim() || 'Original audio';
+  const exactAudioUrl = (audioUrl || '').trim() || null;
+  const { title, artist } = useMemo(() => parseAudioLabel(exactAudioName), [exactAudioName]);
+
+  const targetMatch = useMemo(
+    () => ({
+      titleNorm: normalizeAudioText(exactAudioName),
+      urlNorm: normalizeAudioUrl(exactAudioUrl),
+      musicIdNorm: normalizeAudioText(musicId),
+      sourceReelId: sourceReelId || null,
+    }),
+    [exactAudioName, exactAudioUrl, musicId, sourceReelId]
+  );
+
+  const [fetchedReels, setFetchedReels] = useState<Reel[] | null>(null);
+  const [loadingReels, setLoadingReels] = useState(false);
   const [resolvedArtwork, setResolvedArtwork] = useState<string | null>(safeMediaUrl(artworkUrl));
-  const [resolvedAudioUrl, setResolvedAudioUrl] = useState<string | null>(safeMediaUrl(audioUrl));
+  const [resolvedAudioUrl, setResolvedAudioUrl] = useState<string | null>(safeMediaUrl(exactAudioUrl));
   const [loadingArt, setLoadingArt] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
+  // Strict local match immediately available while Supabase query confirms fresh results
+  const localMatchingReels = useMemo(() => {
+    return allReels.filter(
+      (r) => !blockedUserIds?.has(r.user_id) && doesReelMatchAudio(r, targetMatch)
+    );
+  }, [allReels, blockedUserIds, targetMatch]);
+
+  // Query Supabase strictly for reels using this exact track (zero fallback to all reels)
+  useEffect(() => {
+    let active = true;
+    const loadExactReels = async () => {
+      setLoadingReels(true);
+      try {
+        let query = supabase
+          .from('reels')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        const escapeLike = (val: string) => val.replace(/[\\%_]/g, '\\$&');
+        if (targetMatch.urlNorm && exactAudioUrl) {
+          const cleanBaseUrl = exactAudioUrl.split('?')[0];
+          query = query.ilike('music_url', `${escapeLike(cleanBaseUrl)}%`);
+        } else if (!isGenericOriginalAudio(targetMatch.titleNorm)) {
+          query = query.ilike('audio_name', escapeLike(exactAudioName));
+        } else if (targetMatch.sourceReelId) {
+          query = query.eq('id', targetMatch.sourceReelId);
+        } else {
+          if (active) {
+            setFetchedReels([]);
+            setLoadingReels(false);
+          }
+          return;
+        }
+
+        const { data, error } = await query;
+        if (!active || error || !data) return;
+
+        const existingMap = new Map(allReels.map((r) => [r.id, r]));
+        const rawRows = (data as Reel[]).filter(
+          (r) => !blockedUserIds?.has(r.user_id) && doesReelMatchAudio(r, targetMatch)
+        );
+
+        const missingProfileIds = Array.from(
+          new Set(
+            rawRows
+              .filter((r) => !existingMap.get(r.id)?.profile)
+              .map((r) => r.user_id)
+          )
+        );
+        const profileMap = new Map<string, Profile>();
+        if (missingProfileIds.length > 0) {
+          const { data: profs } = await supabase
+            .from('profiles')
+            .select('*')
+            .in('id', missingProfileIds);
+          ((profs || []) as Profile[]).forEach((p) => profileMap.set(p.id, p));
+        }
+
+        const hydrated = rawRows.map((row) => {
+          const existing = existingMap.get(row.id);
+          return {
+            ...row,
+            profile: existing?.profile || profileMap.get(row.user_id),
+            likes_count: existing?.likes_count ?? row.likes_count ?? 0,
+            comments_count: existing?.comments_count ?? row.comments_count ?? 0,
+            is_liked: existing?.is_liked ?? row.is_liked ?? false,
+            is_saved: existing?.is_saved ?? row.is_saved ?? false,
+          };
+        });
+
+        if (active) setFetchedReels(hydrated);
+      } catch {
+        // Keep strictly filtered localMatchingReels on transient error
+      } finally {
+        if (active) setLoadingReels(false);
+      }
+    };
+
+    loadExactReels();
+    return () => {
+      active = false;
+    };
+  }, [exactAudioName, exactAudioUrl, targetMatch, allReels, blockedUserIds]);
+
   const matchingReels = useMemo(() => {
-    const targetKey = normalizeAudioKey(audioName);
-    const targetUrl = (audioUrl || '').split('?')[0].toLowerCase();
-    return allReels.filter((r) => {
-      const reelKey = normalizeAudioKey(r.audio_name || 'Original audio');
-      const reelUrl = (r.music_url || '').split('?')[0].toLowerCase();
-      if (targetUrl && reelUrl && targetUrl === reelUrl) return true;
-      return Boolean(targetKey && reelKey === targetKey);
-    });
-  }, [allReels, audioName, audioUrl]);
+    const source = fetchedReels !== null ? fetchedReels : localMatchingReels;
+    // Always re-apply strict filter so zero unrelated reels can ever appear
+    return source.filter(
+      (r) => !blockedUserIds?.has(r.user_id) && doesReelMatchAudio(r, targetMatch)
+    );
+  }, [fetchedReels, localMatchingReels, blockedUserIds, targetMatch]);
 
   // Resolve cover artwork & playable preview from matching reel or iTunes when missing
   useEffect(() => {
     let active = true;
     if (!resolvedAudioUrl) {
-      const fromReel = matchingReels.find((r) => safeMediaUrl(r.music_url))?.music_url;
-      if (fromReel) setResolvedAudioUrl(safeMediaUrl(fromReel));
+      const fromReel = matchingReels.find((r) => safeMediaUrl(r.audio_url || r.music_url));
+      const matchedUrl = safeMediaUrl(fromReel?.audio_url || fromReel?.music_url);
+      if (matchedUrl) setResolvedAudioUrl(matchedUrl);
     }
 
     if (resolvedArtwork) return;
-    if (normalizeAudioKey(title) === 'original audio') return;
+    if (isGenericOriginalAudio(title)) return;
 
     const controller = new AbortController();
     setLoadingArt(true);
@@ -131,10 +310,18 @@ export function AudioPageModal({
 
   const handleUseAudio = () => {
     if (audioRef.current) audioRef.current.pause();
+    const matchedSourceUrl = matchingReels.find((r) => safeMediaUrl(r.audio_url || r.music_url));
+    const exactUrlToCarry =
+      exactAudioUrl ||
+      safeMediaUrl(matchedSourceUrl?.audio_url || matchedSourceUrl?.music_url) ||
+      resolvedAudioUrl ||
+      null;
+
     onUseAudio({
-      musicName: title,
+      // Preserve exact audio track label so the created reel shares the identical identifier
+      musicName: exactAudioName,
       musicArtist: artist,
-      musicUrl: resolvedAudioUrl,
+      musicUrl: exactUrlToCarry,
       artworkUrl: resolvedArtwork,
       audioFile: null,
       clipDuration: 30,
@@ -174,7 +361,7 @@ export function AudioPageModal({
       </header>
 
       {/* Scrollable Audio Page Body */}
-      <div className="flex-1 overflow-y-auto pb-20">
+      <div className="flex-1 overflow-y-auto pb-[max(24px,env(safe-area-inset-bottom))]">
         <div className="max-w-2xl mx-auto px-4 pt-6 pb-5 space-y-5">
           {/* Song Hero Card */}
           <div className="flex items-start gap-4">
@@ -227,7 +414,7 @@ export function AudioPageModal({
             </div>
           </div>
 
-          {/* Audio Preview Scrubber & Use Audio CTA */}
+          {/* Audio Preview & Use Audio CTA */}
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -244,21 +431,27 @@ export function AudioPageModal({
                 onClick={togglePreview}
                 className="h-11 px-4 rounded-xl bg-[#18181F] border border-[#2C2C38] hover:border-[#EC4899]/50 text-xs font-semibold text-[#F5F5F7] flex items-center gap-1.5 cursor-pointer shrink-0"
               >
-                {isPlaying ? <Pause className="w-4 h-4 text-[#EC4899]" /> : <Play className="w-4 h-4 text-[#EC4899]" />}
+                {isPlaying ? (
+                  <Pause className="w-4 h-4 text-[#EC4899]" />
+                ) : (
+                  <Play className="w-4 h-4 text-[#EC4899]" />
+                )}
                 <span>{isPlaying ? 'Pause' : 'Preview'}</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* 3-Column Grid of Reels Using This Audio */}
+        {/* 3-Column Grid of Strictly Matching Reels */}
         <div className="max-w-2xl mx-auto border-t border-[#1D1D26] pt-1">
           <div className="px-4 py-3 flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-[#9494A3]">
               Reels with this audio
             </span>
-            <span className="text-xs text-[#6E6E7F] tabular-nums">
-              {matchingReels.length} total
+            <span className="text-xs text-[#6E6E7F] tabular-nums inline-flex items-center gap-1.5">
+              {loadingReels && <Loader2 className="w-3 h-3 animate-spin" />}
+              {formatCount(matchingReels.length)}{' '}
+              {matchingReels.length === 1 ? 'reel' : 'reels'}
             </span>
           </div>
 

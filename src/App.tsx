@@ -72,7 +72,7 @@ import { ShareSheet } from './components/ShareSheet';
 import { PostDetailModal } from './components/PostDetailModal';
 import { AndroidProjectHub } from './components/AndroidProjectHub';
 import { CallOverlay } from './components/CallOverlay';
-import { AudioPageModal } from './components/AudioPageModal';
+import { AudioPageModal, type AudioPageTarget } from './components/AudioPageModal';
 import type { MusicClipSelection } from './components/MusicClipPicker';
 
 export default function App() {
@@ -116,10 +116,7 @@ export default function App() {
     mediaType?: 'image' | 'video';
   } | null>(null);
   const [detailPost, setDetailPost] = useState<Post | null>(null);
-  const [audioPageTarget, setAudioPageTarget] = useState<{
-    audioName: string;
-    audioUrl?: string | null;
-  } | null>(null);
+  const [audioPageTarget, setAudioPageTarget] = useState<AudioPageTarget | null>(null);
   const [preloadedMusic, setPreloadedMusic] = useState<MusicClipSelection | null>(null);
 
   // Real-time Calling & Alert Banner state
@@ -833,9 +830,11 @@ export default function App() {
   ];
 
   const isReels = tab === 'reels';
+  const isStoryViewerOpen =
+    storyViewerGroupIdx !== null && (customStoryGroups || storyGroups).length > 0;
 
   return (
-    <div className="min-h-screen bg-[#050507] text-[#F5F5F7] flex">
+    <div className="h-[100dvh] max-h-[100dvh] overflow-hidden bg-[#050507] text-[#F5F5F7] flex flex-col lg:flex-row">
       {/* Desktop Left Navigation Rail */}
       <aside className="hidden lg:flex fixed left-0 top-0 bottom-0 w-[236px] border-r border-[#1D1D26] bg-[#050507] flex-col px-3 py-6 z-40">
         <button
@@ -914,7 +913,13 @@ export default function App() {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 lg:ml-[236px] min-h-screen w-full">
+      <main
+        className={`flex-1 min-h-0 lg:ml-[236px] w-full relative ${
+          isReels || tab === 'messages'
+            ? 'flex flex-col overflow-hidden'
+            : 'overflow-y-auto overflow-x-hidden'
+        }`}
+      >
         {/* Mobile Top App Bar (52px compact) — hidden on Reels & Profile which render their own headers */}
         {!isReels && tab !== 'profile' && (
           <header className="lg:hidden sticky top-0 z-30 h-[52px] px-4 bg-[#050507]/90 backdrop-blur-md border-b border-[#1D1D26] flex items-center justify-between pt-safe">
@@ -996,9 +1001,15 @@ export default function App() {
               setInitialReelId(reelId);
               setTab('reels');
             }}
-            onOpenAudio={(audioName, audioUrl) =>
-              setAudioPageTarget({ audioName, audioUrl })
+            onOpenAudio={(audioName, audioUrl, meta) =>
+              setAudioPageTarget({
+                audioName,
+                audioUrl,
+                sourceReelId: meta?.sourceReelId,
+                musicId: meta?.musicId,
+              })
             }
+            isStoryViewerOpen={isStoryViewerOpen}
             onPostMutated={(postId, patch) =>
               setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...patch } : p)))
             }
@@ -1061,8 +1072,13 @@ export default function App() {
               setShareTarget({ title, text, url, reshareItem, mediaType })
             }
             onOpenProfile={openProfile}
-            onOpenAudio={(audioName, audioUrl) =>
-              setAudioPageTarget({ audioName, audioUrl })
+            onOpenAudio={(audioName, audioUrl, meta) =>
+              setAudioPageTarget({
+                audioName,
+                audioUrl,
+                sourceReelId: meta?.sourceReelId,
+                musicId: meta?.musicId,
+              })
             }
             onReelMutated={(reelId, patch) =>
               setReels((prev) => prev.map((r) => (r.id === reelId ? { ...r, ...patch } : r)))
@@ -1093,6 +1109,7 @@ export default function App() {
               setTab('reels');
             }}
             onOpenPost={handleOpenPostById}
+            onOpenProfile={(uid) => openProfile(uid, false)}
             onToast={showToast}
           />
         )}
@@ -1155,8 +1172,8 @@ export default function App() {
         )}
       </main>
 
-      {/* Mobile Fixed Bottom Tab Bar: Home, Reels, + (Create), Search, Profile */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-[56px] bg-[#050507]/95 backdrop-blur-md border-t border-[#1D1D26] grid grid-cols-5 items-center pb-safe">
+      {/* Mobile Bottom Tab Bar — positioned inside 100dvh flex shell so content never extends under Android system nav bar */}
+      <nav className="lg:hidden shrink-0 z-40 min-h-[60px] bg-[#050507]/95 backdrop-blur-md border-t border-[#1D1D26] grid grid-cols-5 items-center pt-1.5 pb-[max(12px,env(safe-area-inset-bottom))]">
         <button
           type="button"
           onClick={() => setTab('home')}
@@ -1360,7 +1377,10 @@ export default function App() {
         <AudioPageModal
           audioName={audioPageTarget.audioName}
           audioUrl={audioPageTarget.audioUrl}
+          musicId={audioPageTarget.musicId}
+          sourceReelId={audioPageTarget.sourceReelId}
           allReels={reels}
+          blockedUserIds={hiddenUserIds}
           onClose={() => setAudioPageTarget(null)}
           onUseAudio={(selection) => {
             setPreloadedMusic(selection);

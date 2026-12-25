@@ -38,6 +38,10 @@ export interface Reel {
   audio_name: string | null;
   filter_name: string | null;
   music_url: string | null;
+  music_title?: string | null;
+  song_name?: string | null;
+  audio_url?: string | null;
+  music_id?: string | null;
   mentions: string[] | null;
   created_at: string;
   profile?: Profile;
